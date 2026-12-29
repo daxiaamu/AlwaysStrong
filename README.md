@@ -5,8 +5,8 @@
 <br>
 <br>
 
-[![Release](https://img.shields.io/github/v/release/evoker0/AlwaysStrong?color=2ea043&label=release)](https://github.com/evoker0/AlwaysStrong/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/evoker0/AlwaysStrong/total?color=2ea043)](https://github.com/evoker0/AlwaysStrong/releases)
+[![Release](https://gitlab.com/Evokerr/AlwaysStrong/-/badges/release.svg)](https://gitlab.com/Evokerr/AlwaysStrong/-/releases)
+[![Pipeline](https://gitlab.com/Evokerr/AlwaysStrong/badges/main/pipeline.svg)](https://gitlab.com/Evokerr/AlwaysStrong/-/pipelines)
 [![License](https://img.shields.io/badge/license-GPL--3.0-orange)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-keyboxstrong-26A5E4?logo=telegram&logoColor=white)](https://t.me/keyboxstrong)
 
@@ -26,7 +26,7 @@ To use this module you need one of the following (latest versions), with a Zygis
 - [KernelSU](https://github.com/tiann/KernelSU) or [SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) with [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) or [ReZygisk](https://github.com/PerformanC/ReZygisk) or [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) module installed
 - [APatch](https://github.com/bmax121/APatch) with [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) or [ReZygisk](https://github.com/PerformanC/ReZygisk) or [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) module installed
 
-Android 13+ (SDK 31) is required. (Android 12 and below won't pass more than basic due to new Google check mechanism)
+Android 10+ (SDK 29) is required. 
 
 ## Join group / channel
 
@@ -45,7 +45,7 @@ If AlwaysStrong is useful to you, you can tip at [coindrop.to/evokerrr](https://
 ## Installation
 
 1. Install a Zygisk implementation (Zygisk Next / ReZygisk / NeoZygisk).
-2. Download the latest ZIP from [Releases](https://github.com/evoker0/AlwaysStrong/releases/latest).
+2. Download the latest ZIP from [Releases](https://gitlab.com/Evokerr/AlwaysStrong/-/releases).
 3. Flash it in your root manager and reboot.
 4. Open the module and tap **Action**.
 5. Check your verdict with a checker (Play Integrity API Checker, YASNAC, Simple PIC).

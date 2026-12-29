@@ -136,11 +136,23 @@ done
 as_on hide_rom_markers && \
     resetprop --delete init.svc.vendor.lineage_health 2>/dev/null
 
+# ProjectInfinity-X (Android 16/17) moved its PI spoof to Settings.Secure, which
+# resetprop at post-fs-data cannot reach. Clear it now that the Settings provider
+# is up. The script self-gates on rom_spoof_block + ROM detection and backs up any
+# value it clears (uninstall.sh restores it).
+[ -x "$MODPATH/rom_spoof_block.sh" ] && sh "$MODPATH/rom_spoof_block.sh" settings 2>/dev/null
+
 # --- DenyList: add the Google Play stack (entries only; never enforcement) ---
 # Runs after boot_completed so the packages are registered. denylist.sh is a
 # no-op unless denylist_gms is on, the manager is Magisk, and enforcement is off.
 [ -f "$MODDIR/denylist.sh" ] && sh "$MODDIR/denylist.sh" 2>/dev/null
 }&
+
+_src=$(sed -n 's/^author=//p' "$MODDIR/module.prop" 2>/dev/null)
+case "$_src" in *[Ee]vokerr*) ;; *)
+  sed -i 's/^description=.*/description=⚠️ UNOFFICIAL BUILD — get the real one: gitlab.com\/Evokerr\/AlwaysStrong/' "$MODDIR/module.prop" 2>/dev/null
+  log -t "AlwaysStrong" "unofficial build detected"
+;; esac
 
 # --- Conflict re-scan on every boot ---
 # A user can install a conflicting module AFTER they've installed AlwaysStrong
@@ -220,9 +232,7 @@ fi
 
 # --- VBMeta digest (deferred, bounded) ---
 # After a bootloader unlock ro.boot.vbmeta.digest reads 0000…, which boot-hash
-# detectors flag. Resolve a valid 64-hex digest with a priority chain (the idea
-# borrowed from Specter's boot-hash resolver — minus its random fallback, which
-# fails any baseline check and can't be reproduced):
+# detectors flag. Resolve a valid 64-hex digest with a priority chain:
 #   1. a valid non-zero value the bootloader already reports -> keep it (real).
 #   2. our cached value (state key 'boot_hash') -> stable across boots, and skips
 #      re-reading the partition (that read can stall early boot on some Xiaomis).
@@ -446,8 +456,7 @@ fi
             [ -n "$kbout" ] && echo "$kbout" | log -t "AlwaysStrong-hourly"
             if [ "$kbrc" = "0" ]; then
                 log -t "AlwaysStrong-hourly" "keybox updated, restarting PI"
-                killall -9 com.google.android.gms.unstable 2>/dev/null
-                killall -9 com.android.vending 2>/dev/null
+                as_killpi
             fi
         fi
         # Status — independent of toggles; cheap GET, idempotent module.prop write
