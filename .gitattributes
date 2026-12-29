@@ -5,6 +5,7 @@
 *.prop       text eol=lf
 module.prop  text eol=lf
 target.txt   text eol=lf
+exclude_nonpi.txt  text eol=lf
 daemon       text eol=lf
 description.txt  text eol=lf
 update-binary    text eol=lf

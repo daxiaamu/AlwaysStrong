@@ -59,7 +59,11 @@ VER=$(grep -m1 '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2-)
 # The header is three lines on a phone screen, so keep the plain version.
 VER=${VER%% (*}
 
-row() { echo "    $1   $2"; }
+# Texts below are English, ${T_x:-...} is the user's language when there is one.
+# row2 ICON TEXT NAME: the name comes first where the text is read from the right.
+_rm=""
+row2() { if [ -n "$_rm" ]; then row "$1" "$3 $2"; else row "$1" "$2 $3"; fi; }
+row() { echo "$_rm    $1   $2"; }
 
 # --- Header first: print BEFORE any init that might hang or fail. ---
 # A blank Action screen means nothing reached stdout. Print the banner as the
@@ -82,6 +86,10 @@ case "$_au" in *[Ee]vokerr*) ;; *)
 # Our own settings/state/logs (one directory, see as_store.sh).
 [ -f "$MODPATH/as_store.sh" ] && . "$MODPATH/as_store.sh" && as_init
 : "${AS_LOGS:=/data/adb/tricky_store/alwaysstrong/logs}"
+command -v as_texts >/dev/null 2>&1 && as_texts action
+# Arabic is stored in the order it is seen, U+202D keeps a manager that would
+# reorder it from doing so.
+[ "${AS_LANG:-}" = ar ] && _rm=$(printf '\342\200\255')
 mkdir -p "$AS_LOGS" 2>/dev/null
 
 # --- ABI + fetchers ---
@@ -124,6 +132,22 @@ bounded() { _bs="$1"; shift; if [ -n "$TO" ]; then $TO "$_bs" "$@"; else "$@"; f
 # floor (curl), so a slow link that keeps delivering bytes is never cut off; the
 # outer cap only backstops a process that is stuck entirely.
 
+# --- Zygisk ---
+# The fingerprint is applied by a Zygisk library. With no Zygisk to load it,
+# everything below succeeds and nothing passes, so say it before anything else.
+# (The Lite line ships no library and needs none.)
+NO_ZYGISK=0
+if [ -n "$(ls "$MODPATH"/zygisk/*.so 2>/dev/null)" ] && command -v as_zygisk >/dev/null 2>&1 &&
+   ! as_zygisk >/dev/null 2>&1; then
+    NO_ZYGISK=1
+    row "❗" "${T_z1:-Zygisk not found, no STRONG}"
+    row "📦" "${T_z2:-install Zygisk Next first}"
+    row "  " "${T_z3:-(or any Zygisk fork)}"
+    row "🔄" "${T_z4:-then reboot and tap Action again}"
+    echo ""
+    sleep 1
+fi
+
 # --- Play Integrity engine adapter ---
 # Which prop file the zygisk reads, and what its spoof flags are called, is all
 # that differs between the two builds. engine.sh owns it; everything below is
@@ -132,7 +156,7 @@ if [ -f "$MODPATH/engine.sh" ]; then
     . "$MODPATH/engine.sh"
 else
     row "❌" "engine.sh missing"
-    row "❌" "broken install, reflash the module"
+    row "❌" "${T_e2:-broken install, reflash the module}"
     exit 1
 fi
 
@@ -153,7 +177,7 @@ dl_to() {
     return 1
 }
 
-row "⏳" "initializing..."
+row "⏳" "${T_init:-initializing...}"
 sleep 3
 
 # --- Step 1: Target list ---
@@ -162,7 +186,7 @@ sleep 3
 [ -x "$MODPATH/build_target_txt.sh" ] && \
     bounded 180 sh "$MODPATH/build_target_txt.sh" "$CONFIG_DIR/target.txt" >/dev/null 2>&1
 TGT_N=$(grep -cvE '^[[:space:]]*$' "$CONFIG_DIR/target.txt" 2>/dev/null)
-row "🎯" "${TGT_N:-0} apps > target"
+row "🎯" "${TGT_N:-0} ${T_apps:-apps} > target"
 sleep 1
 
 # --- Step 2: Keybox ---
@@ -170,10 +194,13 @@ sleep 1
 # NOT fetch/overwrite it. Keep the note short.
 if as_on custom_keybox; then
     if [ -s "$CONFIG_DIR/keybox.xml" ] && head -c 4096 "$CONFIG_DIR/keybox.xml" | grep -q "Keybox"; then
-        row "🔑" "custom keybox — skip fetch"
-        row "💡" "disable in webui for auto"
+        _kn=$(st_get keybox_name 2>/dev/null)
+        row "🔑" "${T_ckb:-custom keybox}${_kn:+: ${_kn%.xml}}"
+        _ek=$(st_get ek_name 2>/dev/null)
+        [ -n "$_ek" ] && [ "$_ek" != "${_kn%.xml}" ] && row2 "🔎" "${T_match:-matches}" "$_ek"
+        row "💡" "${T_auto:-disable in webui for auto}"
     else
-        row "❗" "custom keybox not set"
+        row "❗" "${T_ckb_no:-custom keybox not set}"
     fi
 elif [ -x "$MODPATH/keybox_fetch.sh" ]; then
     # "keybox ok" used to mean "a keybox-looking file exists" — but a fresh
@@ -188,7 +215,7 @@ elif [ -x "$MODPATH/keybox_fetch.sh" ]; then
     #    is what left the Action on a blank screen). Its exit code is the verdict:
     #    0 = new keybox written, 2 = the file on disk IS what the mirror serves,
     #    1 = the mirror could not be reached / rejected the payload.
-    row "🔑" "checking keybox..."
+    row "🔑" "${T_kb_chk:-checking keybox...}"
     net_ok() {
         bounded 4 ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && return 0
         bounded 4 ping -c1 -W2 8.8.8.8 >/dev/null 2>&1 && return 0
@@ -197,25 +224,44 @@ elif [ -x "$MODPATH/keybox_fetch.sh" ]; then
         return 1
     }
     if ! net_ok; then
-        row "❗" "no internet — keybox not fetched"
-        row "🌐" "connect and tap again (or hourly)"
+        row "❗" "${T_net1:-no internet, keybox not fetched}"
+        row "🌐" "${T_net2:-connect and tap again (or hourly)}"
     else
         bounded 400 sh "$MODPATH/keybox_fetch.sh" >/dev/null 2>&1
-        case "$?" in
-            0) row "🔑" "keybox updated" ;;
-            2) row "🔑" "keybox ok" ;;
-            *) row "❗" "keybox fetch failed"
+        _rc=$?
+        _kn=$(st_get kb_server_name 2>/dev/null)
+        case "$_rc" in
+            0) row "🔑" "${T_kb_new:-new keybox}${_kn:+: $_kn}" ;;
+            2) row "🔑" "${_kn:-keybox} ${T_ok:-ok}" ;;
+            *) row "❗" "${T_kb_fail:-keybox fetch failed}"
                if [ -s "$CONFIG_DIR/keybox.xml" ] && head -c 4096 "$CONFIG_DIR/keybox.xml" | grep -q "Keybox"; then
-                   row "🌐" "server unreachable — kept current, retried hourly"
+                   row "🌐" "${T_srv1:-server unreachable, kept the current one}"
                else
-                   row "🌐" "server unreachable — no keybox yet"
+                   row "🌐" "${T_srv2:-server unreachable, no keybox yet}"
                fi ;;
         esac
     fi
 else
-    row "❗" "keybox fetch not available"
+    row "❗" "${T_kb_na:-keybox fetch not available}"
 fi
 sleep 1
+
+# --- Manufacturer Matcher ----------------------------------------------------
+# A separate module that reports the RKP keybox's OEM as the manufacturer. When it
+# is installed, have it follow the keybox we just checked and say what it reports.
+if [ -f "$MODPATH/matcher_sync.sh" ]; then
+    _mm=$(MODPATH="$MODPATH" bounded 20 sh "$MODPATH/matcher_sync.sh" 2>/dev/null)
+    case "$_mm" in
+        OK*) row2 "🔗" "${T_sync:-synced with}" "Manufacturer Matcher"
+             [ "$_mm" != OK ] && row2 "🏭" "${T_mfr:-reporting as}" "${_mm#OK }"
+             sleep 1 ;;
+    esac
+fi
+
+# Raise the self-write window so pif_watch.sh does not treat our own fingerprint
+# fetch / local fallback writes to $CONFIG_DIR/pif.prop as a hand-placed pif.
+# Dropped once the fingerprint + patch work below is done.
+command -v st_set >/dev/null 2>&1 && st_set pif_selfwrite "$(date +%s)"
 
 if [ "$ENGINE" = "none" ]; then
 # PIF-less "Lite" line: no fingerprint spoof of our own. If the user runs a
@@ -229,12 +275,12 @@ if [ "$ENGINE" = "none" ]; then
 # the attested identity), so point the user at that module's own WebUI to change it.
 _synced=$(bounded 180 sh "$MODPATH/lite_pif_sync.sh" 2>/dev/null)
 case "$_synced" in
-    "OK fork")   row "🔗" "synced with PlayIntegrityFork"
-                 row "🔧" "set fingerprint in Fork's WebUI" ;;
-    "OK inject") row "🔗" "synced with PlayIntegrityFix (inject)"
-                 row "🔧" "set fingerprint in inject's WebUI" ;;
-    *)           row "🚫" "PIF-less build"
-                 row "🔒" "attestation + keybox only" ;;
+    "OK fork")   row2 "🔗" "${T_sync:-synced with}" "PlayIntegrityFork"
+                 row2 "🔧" "${T_fpset:-set fingerprint in}" "Fork WebUI" ;;
+    "OK inject") row2 "🔗" "${T_sync:-synced with}" "PlayIntegrityFix (inject)"
+                 row2 "🔧" "${T_fpset:-set fingerprint in}" "inject WebUI" ;;
+    *)           row "🚫" "${T_lite1:-PIF-less build}"
+                 row "🔒" "${T_lite2:-attestation + keybox only}" ;;
 esac
 sleep 1
 else
@@ -250,10 +296,10 @@ if as_on custom_pif; then
 # The patch (Step 4) and model (Step 5) rows below still read it via pick_pif.
 _pn=$(st_get pif_name 2>/dev/null)
 _pm=$(st_get pif_model 2>/dev/null)
-row "🧬" "custom pif — skip fetch"
+row "🧬" "${T_cpif:-custom pif, skip fetch}"
 [ -n "$_pm" ] && row "📱" "$_pm"
 [ -n "$_pn" ] && row "📄" "$_pn"
-row "💡" "enable fingerprint in webui for auto"
+row "💡" "${T_fpauto:-enable fingerprint in webui for auto}"
 else
 FP_OK=0
 FP_SRC=""
@@ -267,18 +313,41 @@ apply_pif() { engine_install_pif "$1"; }
 #    tight bound just forces the fallback on every tap. Gate on the EXIT CODE:
 #    it is 0 only when the engine accepted a fresh fingerprint — a stale file
 #    must not count as success.
-row "🌐" "fetching fingerprint..."
+#    The fetcher reports three outcomes (same contract as keybox_fetch.sh):
+#      0  a new fingerprint was fetched and installed
+#      2  the server is serving the identity that is already live, so nothing
+#         was written at all
+#      *  the fetch/parse/install failed
+#    2 counts as OK on purpose. Treating it as a failure would run upstream's
+#    the offline step below, i.e. reinstall or even
+#    install a DIFFERENT fingerprint over a perfectly current one: the exact
+#    churn this is meant to stop. The tap still forces the real network check;
+#    only the pointless reinstall is skipped.
+row "🌐" "${T_fp_get:-fetching fingerprint...}"
 if [ -x "$MODPATH/pif_native_fetch.sh" ]; then
     bounded "$ENGINE_NATIVE_TIMEOUT" sh "$MODPATH/pif_native_fetch.sh" \
-        >"$AS_LOGS/autopif.log" 2>&1 && FP_OK=1
-    [ "$FP_OK" = 1 ] && FP_SRC="native"
+        >"$AS_LOGS/autopif.log" 2>&1
+    case "$?" in
+        0) FP_OK=1; FP_SRC="native" ;;
+        2) FP_OK=1; FP_SRC="current" ;;
+    esac
+fi
+
+# 2. OFFLINE: the server was not reached, so set the newest fingerprint the phone
+#    already has: the last download (saved by pif_native_fetch.sh), the loaded one, or
+#    one shipped in the zip (fp_offline in as_store.sh).
+# One may have been imported while the download was failing: it stays.
+[ "$FP_OK" = 0 ] && as_on custom_pif && { FP_OK=1; FP_SRC="custom"; }
+if [ "$FP_OK" = 0 ]; then
+    echo "offline: setting the newest saved fingerprint" >>"$AS_LOGS/autopif.log"
+    fp_offline force >>"$AS_LOGS/autopif.log" 2>&1 && { FP_OK=1; FP_SRC="offline"; }
 fi
 
 if [ "$FP_OK" = 0 ]; then
-    row "🔄" "trying with fallback"
+    row "🔄" "${T_fp_fb:-trying with fallback}"
     sleep 1
 
-    # 2. upstream's own fetcher (FALLBACK), whichever engine is installed.
+    # 3. nothing usable on the phone: upstream's own fetcher (FALLBACK), whichever engine is installed.
     #    Bounded so its crawl can't freeze the Action. `timeout` takes a command,
     #    not a shell function, so this re-enters a subshell — and the engine
     #    functions read $MODPATH / $CONFIG_DIR / $SED_I, which are plain shell
@@ -289,33 +358,30 @@ if [ "$FP_OK" = 0 ]; then
         sh -c '. "$MODPATH/engine.sh"; engine_autopif' \
         >>"$AS_LOGS/autopif.log" 2>&1 && FP_OK=1
     [ "$FP_OK" = 1 ] && FP_SRC="pif"
-
-    # 3. shipped static props (alternate 2 each tap) — installed through the
-    #    engine adapter like the fetched ones, so they land in the right file.
-    if [ "$FP_OK" = 0 ]; then
-        IDX=$(st_get fp_idx)
-        if [ "$IDX" = "2" ]; then IDX=1; else IDX=2; fi
-        st_set fp_idx "$IDX"
-
-        FB="$MODPATH/pif_fallback_${IDX}.prop"
-        if [ -s "$FB" ] && grep -q "FINGERPRINT=" "$FB" && apply_pif "$FB"; then
-            cp -f "$FB" "$CONFIG_DIR/pif.prop" 2>/dev/null
-            FP_OK=1; FP_SRC="local"
-        fi
-    fi
 fi
 
+# "up to date" is its own row, not a silent "ok": the tap DID reach the server,
+# and the honest answer is that the fingerprint there had not moved, so nothing
+# was reinstalled. Without it a user who taps Action to force a refresh sees the
+# same "fingerprint ok" either way and cannot tell a fetch from a no-op.
 case "$FP_SRC" in
-    pif|native) row "🌐" "fingerprint ok" ;;
-    local)      row "🌐" "fingerprint ok (local)" ;;
-    *)          row "❗" "fingerprint failed" ;;
+    pif|native) row "🌐" "${T_fp_ok:-fingerprint ok}" ;;
+    current)    row "🌐" "${T_fp_cur:-fingerprint up to date}" ;;
+    offline)    row "🌐" "${T_fp_off:-fingerprint set (offline)}" ;;
+    custom)     row "🧬" "${T_cpif:-custom pif, skip fetch}" ;;
+    *)          row "❗" "${T_fp_fail:-fingerprint failed}" ;;
 esac
 fi
 sleep 1
 
 # --- Step 4: Spoof settings + security patch ---
 # Re-enforced even when the fetch above already did it: a user or an upstream
-# script can edit the prop between taps.
+# script can edit the prop between taps. Unconditional HERE on purpose, also on
+# the "up to date" path: a tap is the user explicitly asking the module to put
+# everything back in order, and it is the one escape hatch when a flag went
+# wrong, so it must never become a no-op. The hourly pass is the opposite case
+# (nobody asked, nothing changed) and only enforces when a flag has actually
+# drifted (see fp_spoof_drift in service.sh).
 engine_enforce_spoof
 
 PATCH=""
@@ -339,14 +405,18 @@ MAN=$(grep -m1 '^MANUFACTURER=' "$PIF" 2>/dev/null | cut -d= -f2-)
 case "$MD" in "$MAN "*|"$MAN"|'') ;; *) [ -n "$MAN" ] && MD="$MAN $MD" ;; esac
 [ -z "$PATCH" ] && PATCH=$(grep -m1 '^SECURITY_PATCH=' "$PIF" 2>/dev/null | cut -d= -f2-)
 
-row "📅" "${PATCH:-unknown}"
+row "📅" "${PATCH:-${T_unk:-unknown}}"
 sleep 1
 
 # --- Step 5: Device ---
 # custom-pif already printed the device in Step 3, so don't repeat it here.
-as_on custom_pif || row "📱" "${MD:-unknown}"
+as_on custom_pif || row "📱" "${MD:-${T_unk:-unknown}}"
 sleep 1
 fi
+
+# Fingerprint work finished: drop the self-write window so a later hand-edit of
+# $CONFIG_DIR/pif.prop is seen as manual again.
+command -v st_del >/dev/null 2>&1 && st_del pif_selfwrite
 
 # --- Restart PI + status ---
 # Recycle Play Store + the GMS DroidGuard via as_killpi (am, then killall as a
@@ -359,7 +429,7 @@ else
     killall -9 com.google.android.gms.unstable com.android.vending com.android.vending:background com.android.vending:quick_launch >/dev/null 2>&1
 fi
 
-# Status indicator — network again, and it runs right before "done": this is
+# Status indicator: network again, and it runs right before "done": this is
 # the call that froze the Action for good whenever asfetch hung.
 if [ -x "$MODPATH/status_fetch.sh" ]; then
     MODPATH="$MODPATH" bounded 150 sh "$MODPATH/status_fetch.sh" manual >/dev/null 2>&1
@@ -368,16 +438,37 @@ fi
 # --- WebUI: Magisk only (background, silent) ---
 if [ -d /data/adb/magisk ] && [ "$KSU" != "true" ] && [ "$APATCH" != "true" ]; then
     PKG=io.github.a13e300.ksuwebui
+    as_webui_notice 2>/dev/null
     [ -n "$(find "$MODPATH/.webui_busy" -mmin +5 2>/dev/null)" ] && rm -f "$MODPATH/.webui_busy" 2>/dev/null
     if ! pm path "$PKG" >/dev/null 2>&1 && [ ! -f "$MODPATH/.webui_busy" ]; then
         : > "$MODPATH/.webui_busy"
         {
             T=/data/local/tmp/.aswebui.apk
             API="https://api.github.com/repos/KOWX712/KsuWebUIStandalone/releases/latest"
-            FB="https://github.com/KOWX712/KsuWebUIStandalone/releases/download/v1.0/KsuWebUI-1.0-48-release.apk"
-            URL=$(dl_out "$API" 2>/dev/null | grep -o 'https://[^"]*\.apk' | head -1)
+            FB="https://github.com/KOWX712/KsuWebUIStandalone/releases/download/v1.0-59/KsuWebUI-v1.0-59-release.apk"
+            # This download gets INSTALLED, so it is only taken over a connection
+            # whose certificate was checked: asfetch (rustls, bundled Mozilla
+            # roots) or curl. The generic dl_out / dl_to chain is not good enough
+            # here: it falls back to busybox wget, which speaks TLS without
+            # verifying the certificate at all, so anyone on the network path
+            # could have answered with an APK of their own. No verified fetcher
+            # (an x86 device without curl) means no automatic install.
+            tls_out() {
+                if [ -n "$ASFETCH" ]; then bounded 120 "$ASFETCH" -T 20 "$1" 2>/dev/null && return 0; fi
+                if command -v curl >/dev/null 2>&1; then bounded 120 curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1 --speed-time 20 --max-time 110 "$1" 2>/dev/null && return 0; fi
+                return 1
+            }
+            tls_to() {
+                rm -f "$1"
+                if [ -n "$ASFETCH" ]; then bounded 600 "$ASFETCH" -T 60 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0; fi
+                if command -v curl >/dev/null 2>&1; then rm -f "$1"; bounded 600 curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1 --speed-time 60 --max-time 590 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0; fi
+                rm -f "$1"
+                return 1
+            }
+            # Only an asset of that one repository is accepted from the API answer.
+            URL=$(tls_out "$API" 2>/dev/null | grep -o 'https://github\.com/KOWX712/KsuWebUIStandalone/releases/download/[^"]*\.apk' | head -1)
             [ -z "$URL" ] && URL="$FB"
-            if dl_to "$T" "$URL" && [ -s "$T" ]; then
+            if tls_to "$T" "$URL" && [ -s "$T" ]; then
                 chmod 644 "$T" 2>/dev/null
                 pm install -r "$T" >/dev/null 2>&1
             fi
@@ -386,9 +477,46 @@ if [ -d /data/adb/magisk ] && [ "$KSU" != "true" ] && [ "$APATCH" != "true" ]; t
     fi
 fi
 
+# --- One hint, then done ---
+# A random one on every tap, never the same twice in a row. To add one, add a
+# line: first half|second half (about 32 characters each).
+HINTS="checker shows only DEVICE green?|reinstall it from the Play Store
+only BASIC is green?|try bluejay, cubs or tangorpro
+BASIC and DEVICE, no STRONG?|keybox banned, pick a new one
+everything is red?|keybox revoked, pick a new one
+no new keybox to pick?|nothing to do but wait for one
+check without a checker app?|WebUI > Troubleshoot
+don't use Shamiko, it's outdated|Zygisk Next can hide root itself
+have or need another keybox?|WebUI > Custom keybox
+an app still detects something?|WebUI > Target apps, tick it
+one app needs its own keybox?|WebUI > Target apps
+want another Pixel fingerprint?|WebUI > Advanced > Beta
+want a note when STRONG drops?|WebUI > Status notification
+checks too often, or too rarely?|WebUI > Check every
+nothing works at all?|remove every other module, retry
+something doesn't work?|WebUI > Troubleshoot
+asking for help?|WebUI > Collect logs, send it"
+[ -n "${T_hints:-}" ] && HINTS="$T_hints"
+echo ""
+if [ "$NO_ZYGISK" = 1 ]; then
+    row "❗" "${T_zend:-no Zygisk yet, see the top}"
+else
+    # $RANDOM where the shell has it, the clock where it does not; the last one
+    # shown is stepped over.
+    _hc=$(echo "$HINTS" | wc -l)
+    _hr=${RANDOM:-$(date +%s)}
+    _hn=$((_hr % _hc + 1))
+    [ "$_hn" = "$(st_get hint_last 2>/dev/null)" ] && _hn=$((_hn % _hc + 1))
+    st_set hint_last "$_hn" >/dev/null 2>&1
+    _h=$(echo "$HINTS" | sed -n "${_hn}p")
+    row "💡" "${_h%%\|*}"
+    row "👉" "${_h#*\|}"
+    echo ""
+fi
+
 # --- Done ---
 echo "  $LINE"
-row "✅" "done"
+row "✅" "${T_done:-done}"
 echo "  $LINE"
 echo ""
 row "📣" "@keyboxstrong"

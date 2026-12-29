@@ -12,10 +12,15 @@ index 2d59e0c..91f4cb5 100644
  
  You need JDK 21, the Android SDK and NDK 29, Rust (stable) with the `aarch64-linux-android` target, and `cargo-ndk`.
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index d204c27..62fece5 100644
+index d204c27..32900d7 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -37,7 +37,7 @@ val versionCodeFloorOffset = 5
+@@ -33,11 +33,11 @@ val gitExecutor = objects.newInstance(GitExecutor::class.java)
+ // the build number already shipped to testers (298), so post-scrub counts read as
+ // downgrades. The floor offset lifts versionCode back above that peak and keeps it
+ // monotonic across the rewrite; each later commit still bumps it by one.
+-val versionCodeFloorOffset = 5
++val versionCodeFloorOffset = 18
  val gitCommitCount =
      gitExecutor.execute("git rev-list HEAD --count", rootDir).toInt() + versionCodeFloorOffset
  val gitCommitHash = gitExecutor.execute("git rev-parse --verify --short HEAD", rootDir)
@@ -125,6 +130,35 @@ index ecc2cb7..174b978 100644
          return false;
      }
  
+diff --git a/app/src/main/java/org/matrix/TEESimulator/attestation/AttestationBuilder.kt b/app/src/main/java/org/matrix/TEESimulator/attestation/AttestationBuilder.kt
+index d07e033..68806f2 100644
+--- a/app/src/main/java/org/matrix/TEESimulator/attestation/AttestationBuilder.kt
++++ b/app/src/main/java/org/matrix/TEESimulator/attestation/AttestationBuilder.kt
+@@ -17,6 +17,7 @@ import org.bouncycastle.asn1.DEROctetString
+ import org.bouncycastle.asn1.DERSequence
+ import org.bouncycastle.asn1.DERSet
+ import org.bouncycastle.asn1.DERTaggedObject
++import org.matrix.TEESimulator.pki.KeyBoxManager
+ import org.bouncycastle.asn1.x509.Extension
+ import org.matrix.TEESimulator.config.ConfigurationManager
+ import org.matrix.TEESimulator.logging.SystemLogger
+@@ -396,11 +397,15 @@ object AttestationBuilder {
+             )
+         }
+         params.manufacturer?.let {
++            // RKP keybox: attest the manufacturer the signing keybox was provisioned
++            // for, so the device-ID the attestation carries matches the key that signs
++            // it. Only reached when the app requested device-ID attestation.
++            val m = KeyBoxManager.rkpManufacturerForUid(uid)?.encodeToByteArray() ?: it
+             list.add(
+                 DERTaggedObject(
+                     true,
+                     AttestationConstants.TAG_ATTESTATION_ID_MANUFACTURER,
+-                    DEROctetString(it),
++                    DEROctetString(m),
+                 )
+             )
+         }
 diff --git a/app/src/main/java/org/matrix/TEESimulator/attestation/KeyMintAttestation.kt b/app/src/main/java/org/matrix/TEESimulator/attestation/KeyMintAttestation.kt
 index dd2dd82..9220d61 100644
 --- a/app/src/main/java/org/matrix/TEESimulator/attestation/KeyMintAttestation.kt
@@ -397,7 +431,7 @@ index 181cc6a..a5eb3f0 100644
          callingUid: Int,
          generatedKeyInfo: KeyMintSecurityLevelInterceptor.GeneratedKeyInfo,
 diff --git a/app/src/main/java/org/matrix/TEESimulator/interception/keystore/shim/KeyMintSecurityLevelInterceptor.kt b/app/src/main/java/org/matrix/TEESimulator/interception/keystore/shim/KeyMintSecurityLevelInterceptor.kt
-index 9378577..4d3942d 100644
+index 9378577..9581ae1 100644
 --- a/app/src/main/java/org/matrix/TEESimulator/interception/keystore/shim/KeyMintSecurityLevelInterceptor.kt
 +++ b/app/src/main/java/org/matrix/TEESimulator/interception/keystore/shim/KeyMintSecurityLevelInterceptor.kt
 @@ -224,15 +224,17 @@ class KeyMintSecurityLevelInterceptor(
@@ -438,7 +472,17 @@ index 9378577..4d3942d 100644
              patchedChains[keyId] = newChain
              teeResponses[keyId] =
                  KeyEntryResponse().apply {
-@@ -460,7 +460,7 @@ class KeyMintSecurityLevelInterceptor(
+@@ -385,9 +385,6 @@ class KeyMintSecurityLevelInterceptor(
+                                         .find { it.value.nspace == nspace }
+                             entry
+                                 ?: run {
+-                                    trackAndEnforceOpLimit(callingUid, txId)?.let {
+-                                        return it
+-                                    }
+                                     SystemLogger.info(
+                                         "[TX_ID: $txId] createOperation KeyId(${keyDescriptor.nspace}) NOT FOUND for uid=$callingUid. Forwarding to HAL."
+                                     )
+@@ -460,7 +457,7 @@ class KeyMintSecurityLevelInterceptor(
                              padding = parsedParams.padding.ifEmpty { keyParams.padding },
                              rsaOaepMgfDigest =
                                  parsedParams.rsaOaepMgfDigest.ifEmpty {
@@ -447,7 +491,7 @@ index 9378577..4d3942d 100644
                                  },
                              nonce = parsedParams.nonce,
                              minMacLength = parsedParams.minMacLength ?: keyParams.minMacLength,
-@@ -486,7 +486,7 @@ class KeyMintSecurityLevelInterceptor(
+@@ -486,7 +483,7 @@ class KeyMintSecurityLevelInterceptor(
                  if (keyParams?.usageCountLimit != null) {
                      val limit = keyParams.usageCountLimit
                      val remaining =
@@ -456,7 +500,7 @@ index 9378577..4d3942d 100644
                              java.util.concurrent.atomic.AtomicInteger(limit)
                          }
                      if (remaining.get() <= 0) {
-@@ -496,13 +496,16 @@ class KeyMintSecurityLevelInterceptor(
+@@ -496,13 +493,16 @@ class KeyMintSecurityLevelInterceptor(
                              RESPONSE_KEY_NOT_FOUND
                          )
                      }
@@ -480,7 +524,7 @@ index 9378577..4d3942d 100644
                          }
                      }
                  }
-@@ -706,11 +709,10 @@ class KeyMintSecurityLevelInterceptor(
+@@ -706,11 +706,10 @@ class KeyMintSecurityLevelInterceptor(
  
                  val keyId = KeyIdentifier(callingUid, keyDescriptor.alias)
  
@@ -496,7 +540,7 @@ index 9378577..4d3942d 100644
  
                  // Device-ID attestation must be forged, not patched: the real TEE returns
                  // CANNOT_ATTEST_IDS, so there is no real chain to patch — only a synthetic one
-@@ -720,21 +722,32 @@ class KeyMintSecurityLevelInterceptor(
+@@ -720,21 +719,32 @@ class KeyMintSecurityLevelInterceptor(
                  // attest RSA in the TEE yet not in StrongBox, so the probe must match the request.
                  // Devices that can attest keep their genuine chain via PATCH, which strict callers
                  // accept where a forgery is rejected.
@@ -542,7 +586,7 @@ index 9378577..4d3942d 100644
  
                  SystemLogger.trace {
                      "[TRACE-$txId] dispatch: forceGen=$forceGenerate hasChallenge=${challenge != null} isSymmetric=$isSymmetric isAttestKey=$isAttestKeyRequest"
-@@ -759,7 +772,6 @@ class KeyMintSecurityLevelInterceptor(
+@@ -759,7 +769,6 @@ class KeyMintSecurityLevelInterceptor(
                      }
                      else -> {
                          logProbe("PASSTHROUGH")
@@ -550,7 +594,7 @@ index 9378577..4d3942d 100644
                          TransactionResult.Continue
                      }
                  }
-@@ -862,7 +874,7 @@ class KeyMintSecurityLevelInterceptor(
+@@ -862,7 +871,7 @@ class KeyMintSecurityLevelInterceptor(
                          }
                      }
                      .getOrNull()
@@ -559,7 +603,7 @@ index 9378577..4d3942d 100644
                  GeneratedKeyPersistence.save(
                      keyId = keyId,
                      keyPair = null,
-@@ -987,7 +999,7 @@ class KeyMintSecurityLevelInterceptor(
+@@ -987,7 +996,7 @@ class KeyMintSecurityLevelInterceptor(
                      }
                      .getOrNull()
              }
@@ -568,7 +612,23 @@ index 9378577..4d3942d 100644
              GeneratedKeyPersistence.save(
                  keyId = keyId,
                  keyPair = keyData.first,
-@@ -1505,7 +1517,7 @@ class KeyMintSecurityLevelInterceptor(
+@@ -1083,7 +1092,14 @@ class KeyMintSecurityLevelInterceptor(
+                         idSerial = params.serial,
+                         idImei = params.imei,
+                         idMeid = params.meid,
+-                        idManufacturer = params.manufacturer,
++                        idManufacturer =
++                            params.manufacturer?.let {
++                                // RKP keybox: attest the keybox's provisioned manufacturer
++                                // (consistent with the signer). Only when device-ID
++                                // attestation was requested; otherwise null, as before.
++                                KeyBoxManager.rkpManufacturer(keybox.certificates)
++                                    ?.encodeToByteArray() ?: it
++                            },
+                         idModel = params.model,
+                         idSecondImei = if (attestVersion >= 300) params.secondImei else null,
+                         activeDatetime = params.activeDateTime?.time ?: -1L,
+@@ -1505,14 +1521,17 @@ class KeyMintSecurityLevelInterceptor(
          private const val STRONGBOX_KEYGEN_LATENCY_FLOOR_MS = 250L
          private const val STRONGBOX_OP_LATENCY_FLOOR_MS = 80L
          private const val TEE_OP_LATENCY_FLOOR_MS = 4L
@@ -577,8 +637,9 @@ index 9378577..4d3942d 100644
          private const val KEYMINT_CANNOT_ATTEST_IDS = -66
          private const val KEYMINT_UNKNOWN_ERROR = -1000
          private const val SECURE_HW_COMMUNICATION_FAILED = -49
-@@ -1513,6 +1525,9 @@ class KeyMintSecurityLevelInterceptor(
-         private const val STRONGBOX_MAX_CONCURRENT_OPS = 4
+         private const val MAX_CONCURRENT_OPS_PER_UID = 15
+-        private const val STRONGBOX_MAX_CONCURRENT_OPS = 4
++        private const val STRONGBOX_MAX_CONCURRENT_OPS = 32
          private const val STRONGBOX_OP_WINDOW_NS = 10_000_000_000L // 10s
  
 +        private val KNOWN_EC_CURVES =
@@ -587,7 +648,7 @@ index 9378577..4d3942d 100644
          private fun isStrongBoxCapable(params: KeyMintAttestation): Boolean =
              when (params.algorithm) {
                  Algorithm.RSA -> params.keySize <= 2048
-@@ -1695,11 +1710,18 @@ class KeyMintSecurityLevelInterceptor(
+@@ -1695,11 +1714,18 @@ class KeyMintSecurityLevelInterceptor(
  
          /** Clears every synthetic key owned by [uid] (maintenance.clearNamespace, Domain.APP). */
          fun clearNamespaceKeys(uid: Int) {
@@ -608,7 +669,7 @@ index 9378577..4d3942d 100644
              )
          }
  
-@@ -1796,6 +1818,14 @@ private fun KeyMintAttestation.toAuthorizations(
+@@ -1796,6 +1822,14 @@ private fun KeyMintAttestation.toAuthorizations(
      this.padding.forEach {
          authList.add(createAuth(Tag.PADDING, KeyParameterValue.paddingMode(it)))
      }
@@ -868,10 +929,20 @@ index 4fc2136..90f8979 100644
                          OperationResult.Error(
                              "Invalid PEM format: Expected a key pair, but got ${pemObject?.javaClass?.simpleName}"
 diff --git a/app/src/main/java/org/matrix/TEESimulator/pki/KeyBoxManager.kt b/app/src/main/java/org/matrix/TEESimulator/pki/KeyBoxManager.kt
-index 87973bc..da1232d 100644
+index 87973bc..e2ccfb1 100644
 --- a/app/src/main/java/org/matrix/TEESimulator/pki/KeyBoxManager.kt
 +++ b/app/src/main/java/org/matrix/TEESimulator/pki/KeyBoxManager.kt
-@@ -53,7 +53,7 @@ object KeyBoxManager {
+@@ -11,6 +11,9 @@ import org.matrix.TEESimulator.config.ConfigurationManager.CONFIG_PATH
+ import org.matrix.TEESimulator.logging.SystemLogger
+ import org.xmlpull.v1.XmlPullParser
+ import org.xmlpull.v1.XmlPullParserFactory
++import org.matrix.TEESimulator.config.ConfigurationManager
++import org.bouncycastle.asn1.ASN1OctetString
++import java.security.cert.Certificate
+ 
+ /**
+  * Manages the loading, parsing, and caching of attestation key stores from XML files.
+@@ -53,7 +56,7 @@ object KeyBoxManager {
          // Atomically get the parsed key map for the file from the cache.
          // If it's not in the cache, the `getOrPut` block is executed to parse and store it.
          val keyMap =
@@ -880,7 +951,7 @@ index 87973bc..da1232d 100644
          val keyBox = keyMap[algorithm]
          if (keyBox != null) {
              // Surface attestation cert serials on every fetch so a revoked/leaked keybox is
-@@ -83,8 +83,7 @@ object KeyBoxManager {
+@@ -83,11 +86,100 @@ object KeyBoxManager {
       * @return The preferred [KeyBox], or `null` if the file contains no usable key.
       */
      fun getAnyAttestationKey(keyStoreFileName: String): KeyBox? {
@@ -890,7 +961,100 @@ index 87973bc..da1232d 100644
          return keyMap[KeyProperties.KEY_ALGORITHM_EC] ?: keyMap.values.firstOrNull()
      }
  
-@@ -96,6 +95,18 @@ object KeyBoxManager {
++    // ----- RKP (Remote Key Provisioning) manufacturer -------------------------
++    // An RKP keybox carries, in a cert extension (OID 1.3.6.1.4.1.11129.2.1.30),
++    // the manufacturer it was provisioned for: the text at CBOR map integer key
++    // 3. We expose it so a forged device-ID attestation can report that OEM,
++    // keeping the attested identity consistent with the key that signs it. This
++    // only ever changes an attestation that already carries ATTESTATION_ID_
++    // MANUFACTURER (i.e. the app asked for device-ID attestation); normal Play
++    // Integrity keys never request it and are untouched.
++    private const val RKP_OID = "1.3.6.1.4.1.11129.2.1.30"
++
++    fun rkpManufacturer(certificates: List<Certificate>): String? {
++        for (c in certificates) {
++            val x = c as? X509Certificate ?: continue
++            val ext = x.getExtensionValue(RKP_OID) ?: continue
++            // getExtensionValue returns the extnValue wrapped in an OCTET STRING.
++            val extnValue =
++                runCatching { ASN1OctetString.getInstance(ext).octets }.getOrNull() ?: continue
++            // The extnValue is the CBOR; some encoders wrap it in a second OCTET STRING.
++            val cbor =
++                runCatching { ASN1OctetString.getInstance(extnValue).octets }.getOrNull()
++                    ?: extnValue
++            val m = parseCborMapKey3(cbor)?.trim()
++            if (m != null && m.length in 1..48 && m.matches(Regex("[A-Za-z0-9._ -]+"))) {
++                return m
++            }
++        }
++        return null
++    }
++
++    fun rkpManufacturerForUid(uid: Int): String? {
++        val keyboxFile =
++            runCatching { ConfigurationManager.getKeyboxFileForUid(uid) }.getOrNull() ?: return null
++        val kb = getAnyAttestationKey(keyboxFile) ?: return null
++        return rkpManufacturer(kb.certificates)
++    }
++
++    // Minimal CBOR: return the text value at unsigned-integer key 3 of the first
++    // map, skipping any other item. Not a general decoder.
++    private fun parseCborMapKey3(b: ByteArray): String? {
++        var pos = 0
++        fun u(ai: Int): Long? {
++            if (ai < 24) return ai.toLong()
++            val n = when (ai) { 24 -> 1; 25 -> 2; 26 -> 4; 27 -> 8; else -> return null }
++            if (pos + n > b.size) return null
++            var v = 0L
++            repeat(n) { v = (v shl 8) or (b[pos].toInt() and 0xff).toLong(); pos++ }
++            return v
++        }
++        fun skip(): Boolean {
++            if (pos >= b.size) return false
++            val ib = b[pos].toInt() and 0xff; pos++
++            val mt = ib shr 5; val ai = ib and 0x1f
++            return when (mt) {
++                0, 1 -> u(ai) != null
++                2, 3 -> { val l = u(ai) ?: return false; if (pos + l > b.size) return false; pos += l.toInt(); true }
++                4 -> { val l = u(ai) ?: return false; var k = 0L; while (k < l) { if (!skip()) return false; k++ }; true }
++                5 -> { val l = u(ai) ?: return false; var k = 0L; while (k < l) { if (!skip() || !skip()) return false; k++ }; true }
++                6 -> u(ai) != null && skip()
++                7 -> when (ai) { in 0..23 -> true; 24 -> { pos += 1; pos <= b.size }; 25 -> { pos += 2; pos <= b.size }; 26 -> { pos += 4; pos <= b.size }; 27 -> { pos += 8; pos <= b.size }; else -> false }
++                else -> false
++            }
++        }
++        if (pos >= b.size) return null
++        val ib = b[pos].toInt() and 0xff; pos++
++        if (ib shr 5 != 5) return null
++        val pairs = u(ib and 0x1f) ?: return null
++        var i = 0L
++        while (i < pairs) {
++            if (pos >= b.size) break
++            val kib = b[pos].toInt() and 0xff; pos++
++            if (kib shr 5 == 0) {
++                val key = u(kib and 0x1f) ?: break
++                if (key == 3L) {
++                    if (pos >= b.size) break
++                    val vib = b[pos].toInt() and 0xff; pos++
++                    if (vib shr 5 == 3) {
++                        val vlen = (u(vib and 0x1f) ?: break).toInt()
++                        if (vlen in 1..(b.size - pos)) return String(b, pos, vlen, Charsets.UTF_8)
++                    }
++                    break
++                } else if (!skip()) break
++            } else {
++                pos--
++                if (!skip() || !skip()) break
++            }
++            i++
++        }
++        return null
++    }
++
+     /**
+      * Removes the cached data for a specific key store file.
+      *
+@@ -96,6 +188,18 @@ object KeyBoxManager {
       *
       * @param keyStoreFileName The name of the file to remove from the cache (e.g., "keybox.xml").
       */
@@ -909,7 +1073,7 @@ index 87973bc..da1232d 100644
      fun invalidateCache(keyStoreFileName: String) {
          // ConcurrentHashMap.remove returns the value if it existed, or null if it didn't.
          if (keyStoreCache.remove(keyStoreFileName) != null) {
-@@ -198,7 +209,7 @@ object KeyBoxManager {
+@@ -198,7 +302,7 @@ object KeyBoxManager {
                                              keyPem != null &&
                                              currentCertificatePems.isNotEmpty()
                                      ) {
@@ -918,7 +1082,7 @@ index 87973bc..da1232d 100644
                                              (CertificateHelper.parsePemKeyPair(keyPem)
                                                      as CertificateHelper.OperationResult.Success)
                                                  .data
-@@ -209,6 +220,16 @@ object KeyBoxManager {
+@@ -209,6 +313,16 @@ object KeyBoxManager {
                                                          CertificateHelper.OperationResult.Success)
                                                      .data
                                              }
@@ -1296,6 +1460,20 @@ index 2f89ed8..933f8c0 100644
  ## TEESimulator-RS v6.0.1-307
  
  Fixes five gaps in the module's TEE key-operation and attestation emulation. Two of them fix crashes in real app crypto on a broken-TEE device: any app using an AndroidKeyStore HMAC key or an RSA-OAEP-SHA256 key was throwing. This is a beta; the confirmation logs are in the debug build only, and nothing is field-verified yet.
+diff --git a/module/update.json b/module/update.json
+index 4131ba0..04692f3 100644
+--- a/module/update.json
++++ b/module/update.json
+@@ -1,6 +1,6 @@
+ {
+-  "version": "v6.0.1-307",
+-  "versionCode": 307,
+-  "zipUrl": "https://github.com/Enginex0/TEESimulator-RS/releases/download/v6.0.1-307/TEESimulator-RS-v6.0.1-307-Release.zip",
++  "version": "v6.1.0-321",
++  "versionCode": 321,
++  "zipUrl": "https://github.com/Enginex0/TEESimulator-RS/releases/download/v6.1.0-321/TEESimulator-RS-v6.1.0-321-Release.zip",
+   "changelog": "https://raw.githubusercontent.com/Enginex0/TEESimulator-RS/main/module/changelog.md"
+ }
 diff --git a/stub/src/main/java/android/hardware/security/keymint/Algorithm.java b/stub/src/main/java/android/hardware/security/keymint/Algorithm.java
 index a9f6907..74a6e25 100644
 --- a/stub/src/main/java/android/hardware/security/keymint/Algorithm.java

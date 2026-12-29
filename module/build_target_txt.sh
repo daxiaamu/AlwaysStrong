@@ -63,17 +63,30 @@ com.google.android.gsf
 # main.js DETECTORS.
 DETECTORS_LIST="
 com.eltavine.duckdetector
+com.studio.duckdetector
 gr.nikolasspyr.integritycheck
 com.henrikherzig.playintegritychecker
 rikka.safetynetchecker
 icu.nullptr.nativetest
+com.android.nativetest
+com.reveny.nativecheck
+io.github.vvb2060.mahoshojo
 io.github.vvb2060.keyattestation
+io.github.qwq233.keyattestation
+com.zhenxi.hunter
+luna.safe.luna
+io.liankong.riskdetector
 com.anu.developers3k.rootchecker
 com.joeykrim.rootcheck
 com.scottyab.rootbeer.sample
 "
+# Duck Detector (both package ids) flags the generated chain, so it is attested
+# in AUTO mode (leaf-hack / passthrough), not generate. The other detectors stay
+# in generate mode. The environment-test package names were taken from
+# TrickyStoreOSS's own target.txt (v3.1.0), which carries a wider list than we had.
 DETECTORS_AUTO="
 com.eltavine.duckdetector
+com.studio.duckdetector
 "
 
 is_installed() { printf '%s\n' "$ALL" | grep -Fxq "$1"; }
@@ -88,11 +101,30 @@ build_default() {
     # ONLY the forced Google trio plus the user's own custom packages / per-app
     # map, so a user who curates the list by hand is not flooded with every app.
     if ! command -v as_on >/dev/null 2>&1 || as_on auto_target; then
-        pm list packages -3 2>/dev/null \
-            | sed 's/^package://' \
-            | grep -Fxv -e com.android.vending \
-                        -e com.google.android.gms \
-                        -e com.google.android.gsf
+        # "Exclude non-Play-Integrity apps" (exclude_nonpi, opt-in): drop apps on
+        # the curated exclude_nonpi.txt list (root managers, dev tools, Google
+        # apps that don't check PI) so the engine isn't forging for apps that
+        # never call Play Integrity. The forced Google trio, detectors, OEM
+        # wallet apps and user-added packages are never dropped (added outside
+        # this branch). Mirrors TrickyStore-Addon's "deselect unnecessary".
+        _excl=""
+        if as_on exclude_nonpi && [ -f "$_asmd/exclude_nonpi.txt" ]; then
+            _excl=$(tr -d '\r' < "$_asmd/exclude_nonpi.txt" 2>/dev/null | grep -vE '^[[:space:]]*(#|$)')
+        fi
+        if [ -n "$_excl" ]; then
+            pm list packages -3 2>/dev/null \
+                | sed 's/^package://' \
+                | grep -Fxv -e com.android.vending \
+                            -e com.google.android.gms \
+                            -e com.google.android.gsf \
+                | grep -vxF "$_excl"
+        else
+            pm list packages -3 2>/dev/null \
+                | sed 's/^package://' \
+                | grep -Fxv -e com.android.vending \
+                            -e com.google.android.gms \
+                            -e com.google.android.gsf
+        fi
         for p in $OEM_LIST; do is_installed "$p" && echo "$p"; done
     fi
     for p in $FORCED_LIST; do is_installed "$p" && echo "$p"; done
@@ -203,6 +235,13 @@ if [ -f "$MANIFEST" ]; then
         if printf '%s\n' "$REFERENCED" | grep -Fxq "$fn"; then
             NEWMAN="${NEWMAN}${fn}
 "                                       # still used -> keep file + manifest line
+        elif [ -n "$(find "$CFG_DIR/$fn" -mmin -60 2>/dev/null)" ]; then
+            # Imported within the last hour: the WebUI lists a keybox here as
+            # soon as it is imported but writes its map entry only on Apply, so a
+            # rebuild landing in between (boot, Action, the watcher) used to
+            # delete the file the user was about to assign.
+            NEWMAN="${NEWMAN}${fn}
+"
         else
             rm -f "$CFG_DIR/$fn" 2>/dev/null    # orphan -> delete the keybox file
         fi

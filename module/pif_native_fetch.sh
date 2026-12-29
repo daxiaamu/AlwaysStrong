@@ -19,9 +19,20 @@
 # (same file the shipped static fallback in action.sh uses) and exits 0.
 # Any failure exits non-zero and leaves the existing pif untouched.
 #
+# A download whose identity matches the one already live is NOT reinstalled.
+# Installing is a file copy plus (on Fork) an upstream migrate.sh run plus a
+# spoof rewrite across four prop files, one of which is $CONFIG_DIR/pif.prop,
+# the very file pif_watch.sh has an inotify watch on. Doing all of that once an
+# hour for a fingerprint that had not moved in weeks was pure churn, so the
+# install now happens only when the server identity really differs. The exit
+# contract mirrors keybox_fetch.sh's: 0 means something actually changed, so a
+# caller can restart the Play Integrity stack on 0 alone.
+#
 # Exit codes:
-#   0  fresh fingerprint written
-#   1  crawl/parse failed (nothing written)
+#   0  a NEW fingerprint was fetched and installed into the engine
+#   2  the server's fingerprint is the one already active: nothing written
+#      (no engine install, no migrate.sh, no spoof rewrite, no $TARGET copy)
+#   1  crawl/parse/install failed (the live fingerprint is left untouched)
 
 CONFIG_DIR=/data/adb/tricky_store
 TARGET="$CONFIG_DIR/pif.prop"
@@ -83,6 +94,148 @@ bounded() { _bs="$1"; shift; if [ -n "$TO" ]; then $TO "$_bs" "$@"; else "$@"; f
 # floor (curl), so a slow link that keeps delivering bytes is never cut off; the
 # outer cap only backstops a process that is stuck entirely.
 
+# ---- Change detection: is the candidate actually a NEW identity? -------------
+# WHAT COUNTS AS "THE SAME FINGERPRINT" is all seven identity keys this fetcher
+# installs, i.e. exactly the set try_beta filters a download down to:
+#   FINGERPRINT             the build string. PRODUCT/DEVICE/ID/INCREMENTAL and
+#                           the BRAND/RELEASE/TYPE/TAGS that Fork's migrate.sh
+#                           derives all come out of it, so every build bump
+#                           shows up here.
+#   SECURITY_PATCH          the one field that moves WITHOUT the build string
+#                           moving: the canary repo re-stamps the patch onto an
+#                           unchanged build, and sync_patch.sh derives both the
+#                           attested patch level and the *.security_patch spoof
+#                           from it. Comparing FINGERPRINT alone would freeze a
+#                           stale patch and quietly cost the verdict.
+#   MANUFACTURER, MODEL     what Build.* reports to apps.
+#   PRODUCT, DEVICE         redundant with FINGERPRINT in practice; compared
+#                           anyway so "unchanged" provably means "installing it
+#                           again would produce the same file", not "looks close
+#                           enough".
+#   DEVICE_INITIAL_SDK_INT  the first-API-level claim the STRONG verdict hangs
+#                           on (the whole reason this fetch targets the Pixel 6
+#                           series); a silent change there must never be
+#                           skipped.
+# The spoof flags are deliberately NOT part of the comparison: engine_spoof_block
+# regenerates them from spoof.conf and the device's real sdk on every run, so a
+# user flipping spoofProps in the WebUI would otherwise read as a new fingerprint
+# and force a pointless reinstall plus a Play Store restart. Flag drift is a
+# separate concern, owned by engine_enforce_spoof in service.sh / action.sh.
+IDENTITY_KEYS="FINGERPRINT SECURITY_PATCH MANUFACTURER MODEL PRODUCT DEVICE DEVICE_INITIAL_SDK_INT"
+
+# active_pif: the one pif file this engine's zygisk reads, nothing when it is not
+# there. The copies in $CONFIG_DIR do not count: they survive a module update while
+# the module dir is replaced, and taking one of them for the live file made every
+# pass after an update answer "unchanged" and install nothing, with no fingerprint
+# loaded at all. (After an Import they also name a different device.)
+active_pif() {
+    case "$ENGINE" in
+        fork)   _ap="$MODPATH/custom.pif.prop" ;;
+        inject) _ap="$MODPATH/pif.prop" ;;
+        *)      _ap="$CONFIG_DIR/pif.prop" ;;
+    esac
+    [ -s "$_ap" ] && echo "$_ap"
+}
+
+# prop_val FILE KEY [ALT_BRE]: KEY's value, empty when the file has no usable
+# one. A single sed does the whole job: skip leading blanks, require the key at
+# the very start of the line (so a commented-out
+# "#ro.build.version.security_patch=", which migrate.sh writes when it has no
+# patch, can never answer), then capture up to the LAST non-blank character,
+# which drops trailing padding and the CR of a file saved with CRLF endings. A
+# bare "KEY=" captures nothing and reads as empty, the same as a missing key,
+# which is what the comparison wants.
+# ALT_BRE is the ro.* System Property spelling of the same value, tried only when
+# the plain Build Field is absent: an engine-finished pif normally carries both,
+# but a hand-written one can carry the property line alone.
+prop_val() {
+    _pv=$(sed -n "s/^[[:space:]]*$2=[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p" \
+          "$1" 2>/dev/null | head -n1)
+    if [ -z "$_pv" ] && [ -n "$3" ]; then
+        _pv=$(sed -n "s/^[[:space:]]*$3=[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p" \
+              "$1" 2>/dev/null | head -n1)
+    fi
+    echo "$_pv"
+}
+
+# identity_alt KEY: the ro.* property carrying the same value, as a BRE with the
+# dots escaped (unescaped, "ro.build.id=" would also match "roXbuildXid="). Only
+# the five keys below have an equivalent in this format; MANUFACTURER and MODEL
+# have none, and for them a missing Build Field means the live file is not one
+# this fetcher produced, which is correctly read as "changed".
+identity_alt() {
+    case "$1" in
+        FINGERPRINT)            echo 'ro\.build\.fingerprint' ;;
+        SECURITY_PATCH)         echo 'ro\.build\.version\.security_patch' ;;
+        PRODUCT)                echo 'ro\.product\.name' ;;
+        DEVICE)                 echo 'ro\.product\.device' ;;
+        DEVICE_INITIAL_SDK_INT) echo 'ro\.product\.first_api_level' ;;
+        *)                      echo "" ;;
+    esac
+}
+
+# install_live FILE: hand FILE to the engine and keep the copy in $CONFIG_DIR. The
+# self-write window that keeps pif_watch.sh from importing our own write is raised
+# here, around a real write only, unless the caller (Action) already holds one.
+[ -f "$MODPATH/as_store.sh" ] && ! command -v st_set >/dev/null 2>&1 && . "$MODPATH/as_store.sh"
+install_live() {
+    # The download can take minutes. A fingerprint imported meanwhile is the user's
+    # choice and must not be written over; every caller starts us only without one.
+    if command -v as_on >/dev/null 2>&1 && as_on custom_pif; then
+        log "a custom fingerprint was imported meanwhile, leaving it alone"
+        exit 2
+    fi
+    _il_mine=0
+    if command -v st_set >/dev/null 2>&1; then
+        case "$(st_get pif_selfwrite)" in
+            ''|*[!0-9]*) st_set pif_selfwrite "$(date +%s)"; _il_mine=1 ;;
+        esac
+    fi
+    engine_install_pif "$1"; _il_rc=$?
+    if [ "$_il_rc" = 0 ]; then
+        cp -f "$1" "$TARGET" 2>/dev/null
+        command -v st_set >/dev/null 2>&1 &&
+            st_set pif_last_auto_sha "$(sha256sum "$TARGET" 2>/dev/null | cut -c1-64)"
+    fi
+    [ "$_il_mine" = 1 ] && st_del pif_selfwrite
+    return "$_il_rc"
+}
+
+# save_fp FILE: remember what the server served, for an Action without a connection.
+# Its own file, because an Import removes $CONFIG_DIR/pif.prop. Same content: no write.
+save_fp() {
+    [ -n "$AS_FP_SAVED" ] || return 0
+    cmp -s "$1" "$AS_FP_SAVED" && return 0
+    cp -f "$1" "$AS_FP_SAVED.new" 2>/dev/null && mv -f "$AS_FP_SAVED.new" "$AS_FP_SAVED" 2>/dev/null
+    return 0
+}
+
+# same_identity CANDIDATE: 0 when CANDIDATE names the identity that is already
+# live, i.e. installing it would change nothing.
+#
+# A candidate without a usable "google/..." FINGERPRINT never matches: a
+# truncated body or a bot-wall HTML page must fall through to the install path's
+# own validation and be rejected there, never be read as "nothing changed". Two
+# empty values comparing equal is the one way this could stop updating for good,
+# so it is ruled out before a single key is looked at.
+same_identity() {
+    _si_cand="$1"
+    case "$(prop_val "$_si_cand" FINGERPRINT)" in
+        google/*) ;;
+        *) return 1 ;;
+    esac
+    _si_act=$(active_pif) || { log "no active fingerprint yet, installing."; return 1; }
+    for _si_k in $IDENTITY_KEYS; do
+        _si_a=$(prop_val "$_si_act" "$_si_k" "$(identity_alt "$_si_k")")
+        _si_b=$(prop_val "$_si_cand" "$_si_k")
+        if [ "$_si_a" != "$_si_b" ]; then
+            log "$_si_k moved: '${_si_a:-unset}' -> '${_si_b:-unset}' (active: $_si_act)"
+            return 1
+        fi
+    done
+    return 0
+}
+
 # ---- Fast path: asfetch's in-process fetcher --------------------------------
 # `asfetch autopif` does the whole crawl inside its bounded rustls client (real
 # JSON parsing, no busybox grep/tac, no shell subshells), writing pif.prop itself
@@ -125,6 +278,11 @@ if false && [ -n "$ABI" ] && [ -x "$ASFETCH" ]; then
     if [ "$_rc" = 0 ] \
        && grep -q '^FINGERPRINT=google/.*:CANARY/' "$NW/pif.prop" 2>/dev/null; then
         grep -vE '^(spoof|DEBUG)' "$NW/pif.prop" > "$NW/identity.prop" 2>/dev/null
+        # Already live: install nothing. The EXIT trap clears $NW on the way out.
+        if same_identity "$NW/identity.prop"; then
+            log "native autopif: server fingerprint unchanged, nothing installed"
+            exit 2
+        fi
         engine_spoof_block >> "$NW/identity.prop"
         if engine_install_pif "$NW/identity.prop"; then
             cp -f "$NW/identity.prop" "$TARGET" 2>/dev/null
@@ -202,15 +360,13 @@ trap 'rm -rf "$W"; exit 130' INT
 # Two hosts for the SAME repo file, tried in order. raw.githubusercontent.com is
 # the origin; cdn.jsdelivr.net mirrors it over a CDN that stays reachable where
 # raw.github is throttled/blocked (common on TR / some mobile carriers). Without
-# the mirror a device on such a network can never fetch — the flashstation crawl
-# below has no bluejay canary of its own, so the refresh silently fails and the
-# phone stays frozen on whatever identity it last managed to pull (e.g. an older
-# month's security patch). jsDelivr's branch cache can lag the origin by a few
+# the mirror a device on such a network has only Google's build list (the crawl
+# below) and what is on the phone (fp_offline). jsDelivr's branch cache can lag the origin by a few
 # hours, which only ever matters for a device that cannot reach the origin at all
 # — for it a slightly-stale-but-reachable mirror beats never updating.
 BETA_HOSTS="https://raw.githubusercontent.com/Vagelis1608/get_the_canary_miner/main/devices
 https://cdn.jsdelivr.net/gh/Vagelis1608/get_the_canary_miner@main/devices"
-try_beta() { # $1=codename -> installs it into the engine, 0 on success
+try_beta() { # $1=codename -> 0 installed, 2 already current, 1 fetch/install failed
     _c="$1"
     _got=0
     for _base in $BETA_HOSTS; do
@@ -223,9 +379,19 @@ try_beta() { # $1=codename -> installs it into the engine, 0 on success
     grep -E '^(MANUFACTURER|MODEL|FINGERPRINT|PRODUCT|DEVICE|SECURITY_PATCH|DEVICE_INITIAL_SDK_INT)=' \
         "$W/$_c.pif.prop" > "$W/identity.prop" 2>/dev/null
     grep -q '^FINGERPRINT=' "$W/identity.prop" || return 1
+    # The repo is still serving the identity the engine already has: stop here,
+    # BEFORE the spoof block is appended and before engine_install_pif. The pass
+    # then costs one download and not a single file write. 2 rather than 0 so the
+    # caller can tell "already current" from "just updated" and neither restarts
+    # the Play Integrity stack nor falls through to a fallback source, which
+    # would install a DIFFERENT fingerprint over a perfectly current one.
+    grep -q '^FINGERPRINT=google/' "$W/identity.prop" && save_fp "$W/identity.prop"
+    if same_identity "$W/identity.prop"; then
+        log "server fingerprint unchanged: $(prop_val "$W/identity.prop" FINGERPRINT)"
+        return 2
+    fi
     engine_spoof_block >> "$W/identity.prop"
-    engine_install_pif "$W/identity.prop" || return 1
-    cp -f "$W/identity.prop" "$TARGET" 2>/dev/null
+    install_live "$W/identity.prop" || return 1
     log "installed STRONG Pixel 6 fingerprint ($ENGINE): $(grep '^FINGERPRINT=' "$W/identity.prop" | cut -d= -f2-)"
     return 0
 }
@@ -233,7 +399,11 @@ try_beta() { # $1=codename -> installs it into the engine, 0 on success
 # raven (Pixel 6 Pro) are demoted in practice even though they launched on the
 # same Android 12, so the auto-fetch uses bluejay alone (the WebUI beta picker
 # still lists the others for manual experimentation).
-try_beta bluejay && exit 0
+try_beta bluejay
+case "$?" in
+    0) exit 0 ;;   # a new identity landed in the engine
+    2) exit 2 ;;   # already current: checked the server, wrote nothing
+esac
 log "beta-repo bluejay fetch failed — falling back to the flashstation crawl"
 
 # ---- 1. flashstation browser key (the only page we still scrape) ----
@@ -254,9 +424,8 @@ fi
 # ---- 2. STRONG-capable identities: "<device>|<model>" per line ----
 # Only the Pixel 6 series (launched on Android 12) still earns STRONG — Google
 # cross-checks the claimed first-API level against the real launch OS, so newer
-# Pixels (9/10) are demoted even with a valid keybox. This crawl is a last
-# resort behind the beta-repo fetch above (Pixel 6 has no flashstation canary of
-# its own, so these queries usually miss and the shipped Pixel 6 fallback wins).
+# Pixels (9/10) are demoted even with a valid keybox. This is Google's own build
+# list, for phones that cannot reach the repo above.
 PIXEL_DEVICES="bluejay|Pixel 6a"
 NDEV=$(printf '%s\n' "$PIXEL_DEVICES" | $GREP -c .)
 
@@ -303,21 +472,22 @@ if [ -z "$PRODUCT" ]; then
         LINE=$(printf '%s\n' "$PIXEL_DEVICES" | sed -n "${IDX}p")
         I=$(( I + 1 ))
         [ -n "$LINE" ] || continue
-        query_product "${LINE%%|*}" "${LINE#*|}" && break
+        # quoted: a bare | is a pattern in Android's own sh (mksh), which left both empty
+        query_product "${LINE%%"|"*}" "${LINE#*"|"}" && break
     done
 fi
 { [ -z "$PRODUCT" ] || [ -z "$ID" ] || [ -z "$INCREMENTAL" ]; } && { log "no canary build found."; exit 1; }
 log "device: ${MODEL:-?} ($PRODUCT) build $ID"
 
-# ---- 4. security patch: reuse the shared canary patch, else derive from ID ----
-# All current Pixels share the same canary patch, so an existing good pif.prop is
-# the most reliable source. Else derive YYYY-MM-05 from the 6-digit YYMMDD
-# segment in the build ID (ZP11.260618.005 -> 2026-06-05). No source.android.com.
-SECURITY_PATCH=""
+# ---- 4. security patch: the canary's own month -------------------------------
+# The build list names it: "id": "canary-202612" carries the 2026-12-05 patch (the
+# date in the build ID is the month before). Only without that, the patch of a
+# pif.prop for this same build, and last the build ID.
+SECURITY_PATCH=$(sed -n 's/.*"canary-\(20[0-9][0-9]\)\([01][0-9]\)".*/\1-\2-05/p' "$W/canary.json" 2>/dev/null | head -n1)
 for _pf in "$SELF_DIR/pif.prop" "$TARGET"; do
-    [ -f "$_pf" ] || continue
+    [ -z "$SECURITY_PATCH" ] || break
+    [ -f "$_pf" ] && $GREP -q "/$ID/$INCREMENTAL:" "$_pf" || continue
     SECURITY_PATCH=$($GREP '^SECURITY_PATCH=' "$_pf" 2>/dev/null | cut -d= -f2 | head -n1)
-    [ -n "$SECURITY_PATCH" ] && break
 done
 if [ -z "$SECURITY_PATCH" ]; then
     _seg=$(printf '%s' "$ID" | tr '.' '\n' | $GREP -E '^[0-9]{6}$' | head -n1)
@@ -341,15 +511,25 @@ DEVICE=$DEVICE
 SECURITY_PATCH=$SECURITY_PATCH
 DEVICE_INITIAL_SDK_INT=32
 EOF
-engine_spoof_block >> "$TMP"
 
 grep -q 'FINGERPRINT=google/.*/.*:CANARY/' "$TMP" || { log "produced pif.prop looks wrong."; exit 1; }
+
+# Same no-op rule as the beta path above: on a device whose canary has not
+# rotated this crawl rebuilds the exact identity that is already installed.
+# Checked before the spoof block is appended, so the comparison is identity
+# against identity and $TMP is still byte-identical to what try_beta would emit.
+save_fp "$TMP"
+if same_identity "$TMP"; then
+    log "server fingerprint unchanged: $FP"
+    exit 2
+fi
+
+engine_spoof_block >> "$TMP"
 
 mkdir -p "$CONFIG_DIR"
 # the config-dir copy is for display + sync_patch, written only once the engine
 # has accepted the fingerprint.
-engine_install_pif "$TMP" || { log "$ENGINE could not install the fingerprint."; exit 1; }
-cp -f "$TMP" "$TARGET" 2>/dev/null
+install_live "$TMP" || { log "$ENGINE could not install the fingerprint."; exit 1; }
 
 log "installed fingerprint ($ENGINE): $FP"
 exit 0

@@ -55,8 +55,13 @@ teesim_gen_config() {
     # brand/model/device/product/manufacturer and the security patch out of the
     # active pif. (No pif — a nopif/Lite line — leaves them blank, which is
     # correct: nothing spoofs Build there, so attesting the real device matches.)
+    # Module dir first, like sync_patch.sh and the Action: it holds the engine's
+    # ACTIVE pif (custom.pif.prop on Fork, pif.prop on inject-s). The config-dir
+    # custom.pif.prop is only the saved source of the last import; read ahead of
+    # the module-dir pif.prop it kept an old imported identity attested on
+    # inject-s after the user went back to the automatic fingerprint.
     _pif=""
-    for _f in "$_md/custom.pif.prop" /data/adb/tricky_store/custom.pif.prop "$_md/pif.prop" /data/adb/tricky_store/pif.prop; do
+    for _f in "$_md/custom.pif.prop" "$_md/pif.prop" /data/adb/tricky_store/custom.pif.prop /data/adb/tricky_store/pif.prop; do
         [ -s "$_f" ] && grep -q '^FINGERPRINT=' "$_f" && { _pif="$_f"; break; }
     done
     _pget() { [ -n "$_pif" ] && sed -n "s/^$1=//p" "$_pif" | head -1 | tr -d '\r"'; }
@@ -199,7 +204,9 @@ teesim_gen_config() {
         [ -n "$_vbk" ] && printf ',\n  "verifiedBootKey": "%s"' "$_vbk"
         [ -n "$_vbh" ] && printf ',\n  "verifiedBootHash": "%s"' "$_vbh"
         printf '\n}\n'
-    } > "$_ov.tmp" 2>/dev/null && mv -f "$_ov.tmp" "$_ov" 2>/dev/null
+    } > "$_ov.tmp" 2>/dev/null
+    # Same content: keep the file, so the daemon is not woken every hour for nothing.
+    if cmp -s "$_ov.tmp" "$_ov"; then rm -f "$_ov.tmp"; else mv -f "$_ov.tmp" "$_ov" 2>/dev/null; fi
     chmod 0600 "$_ov" 2>/dev/null
 
     # mode=generation: mint the whole key in software under the keybox. "patch"
@@ -277,8 +284,9 @@ attest_start() {
     # The loop's pid is one line in alwaysstrong/state (teesim_loop=...), not a
     # file of its own; service.sh has sourced as_store.sh before this runs, and
     # without it the guard simply lets the loop start.
+    # Magisk's busybox answers "alive" to kill -0 with an empty pid.
     if command -v st_get >/dev/null 2>&1 &&
-       kill -0 "$(st_get teesim_loop)" 2>/dev/null; then
+       _tl=$(st_get teesim_loop) && [ -n "$_tl" ] && kill -0 "$_tl" 2>/dev/null; then
         return 0
     fi
     teesim_gen_config

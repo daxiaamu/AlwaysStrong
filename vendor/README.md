@@ -1,6 +1,6 @@
 # vendor/ — patched upstream artifacts
 
-## TEESimulator-RS-v6.1.0-319-Release.zip
+## TEESimulator-RS-v6.1.0-321-Release.zip
 
 A patched build of the TEE-Simulator-RS attestation engine that `build.sh` bundles
 by default for the `tee` engine (the stock release is no longer downloaded unless
@@ -18,6 +18,8 @@ upstream has not merged to main since 2026-07-11).
 | #63 | RSA cipher block-mode fix (`RSA/CBC/PKCS1Padding` NoSuchAlgorithmException). |
 | #77 | Purge cached TEE responses on `clearNamespace` so a key survives an app "clear data" (was failing with KEY_NOT_FOUND). |
 | #47 | Normalize Xiaomi/Redmi/Poco secure-boot aliases (`ro.secureboot.lockstate` etc.) so Key Attestation reports deviceLocked/Verified. |
+| #81 | StrongBox max concurrent operations raised from 4 to 32 (apps such as DATEV Smartlogin open more than 4 StrongBox operations at once). |
+| #46 | Skip the StrongBox op limit for operations forwarded to the real HAL, which enforces its own; pairs with #81. |
 
 **Additional fix** (not from an upstream PR):
 
@@ -28,22 +30,23 @@ upstream has not merged to main since 2026-07-11).
 | 4ca8d6f, 05c3e28 | (from wfire06100/TEESimulator-RS 863c0b0, 99a97cf) RSA-OAEP MGF digest: deduplicated authorizations, SHA-1 default when the MGF digest is omitted, and the dedicated `UNSUPPORTED_MGF_DIGEST` / `INCOMPATIBLE_MGF_DIGEST` errors. |
 | 530cd18 | (from wfire06100/TEESimulator-RS a486fa8, code only) Crypto audit: correct KeyMint ErrorCode values (e.g. `INCOMPATIBLE_PURPOSE` -3, `TOO_MANY_OPERATIONS` -31), AES-GCM tag length and nonce validation, HMAC MAC length checks, unsupported digests rejected instead of silently replaced with SHA-256, synchronized and fsynced key persistence. |
 | bc9907d | An AIDL KeyMint `<hal>` without a `<version>` element now counts as version 1, like libvintf. It used to fall back to the SDK guess (200 on Android 13) while the device declared KeyMint v1 (100), which Duck Detector reports as a KeyMint VINTF mismatch (seen on a MediaTek mitee KeyMint). |
+| 0061755 | When a keygen requests device-ID attestation and the signing keybox is an RKP keybox (cert extension OID `1.3.6.1.4.1.11129.2.1.30`), the attested `ATTESTATION_ID_MANUFACTURER` is taken from the keybox's provisioning info (CBOR map key 3) instead of the requested value, so the attested identity matches the key that signs it. Normal Play Integrity keys never request device-ID attestation and are unchanged. |
 
 Conflicts: `module/changelog.md` (two prepended entries, resolved as a union) and the `RSA_OAEP_MGF_DIGEST` block of `toAuthorizations()` (0cfad42 vs 863c0b0, resolved to the deduplicating 863c0b0 version).
-Net change vs upstream: 21 files, +499/-117.
+Net change vs upstream: 23 files, +611/-127 (includes a `versionCodeFloorOffset` bump 5 -> 18 so the versionCode is 321, clearly superseding the old -320 build).
 
 ### Corresponding source (GPL-3.0)
 
 TEESimulator-RS is GPL-3.0, so the exact source of the bundled binary ships with
 it. It is upstream `Enginex0/TEESimulator-RS` at commit `6d241e5` (tag
-`v6.0.1-307`) plus **`teesimulator-rs-v6.1.0-319.patch`** in this directory, the
-combined diff of the five PRs above plus the MGF digest, PKCS#8 keybox, crypto-audit and VINTF fixes (21 files, +499/-117).
+`v6.0.1-307`) plus **`teesimulator-rs-v6.1.0-321.patch`** in this directory, the
+combined diff of the seven PRs above plus the MGF digest, PKCS#8 keybox, crypto-audit, VINTF and RKP-manufacturer fixes, and the `versionCodeFloorOffset` bump (23 files, +611/-127).
 To get the full source the binary was built from:
 
 ```sh
 git clone --recursive https://github.com/Enginex0/TEESimulator-RS teesim
 cd teesim && git checkout 6d241e5
-git apply /path/to/vendor/teesimulator-rs-v6.1.0-319.patch
+git apply /path/to/vendor/teesimulator-rs-v6.1.0-321.patch
 ```
 
 Then build as below. The patch is the authoritative record; the PR list is for
@@ -58,16 +61,13 @@ The Windows host can't build Android; WSL (Ubuntu) has the full toolchain
 ```sh
 cd ~/build && git clone --recursive https://github.com/Enginex0/TEESimulator-RS teesim
 cd teesim
-for n in 68 63 77 73 47; do git fetch origin "pull/$n/head:pr-$n"; done
-git checkout -B patched main
-for n in 68 63 77 73 47; do
-  git merge --squash "pr-$n" || true           # resolve module/changelog.md as a union
-  git add -A && git commit -m "integrate upstream PR #$n"
-done
+git checkout 6d241e5
+git apply /path/to/vendor/teesimulator-rs-v6.1.0-321.patch   # base -> the v6.1.0-321 state (all PRs + fixes + offset 18)
 export ANDROID_HOME=/home/muhammed/Android/Sdk
 echo "sdk.dir=$ANDROID_HOME" > local.properties
+export PATH="$HOME/.cargo/bin:$PATH"
 ./gradlew zipRelease -Dorg.gradle.jvmargs=-Xmx3072m --no-daemon --console=plain
-# -> out/TEESimulator-RS-v6.1.0-<count>-Release.zip  (copy into vendor/)
+# -> out/TEESimulator-RS-v6.1.0-321-Release.zip  (copy into vendor/)
 ```
 
 Then drop the new zip in `vendor/` (build.sh auto-picks the newest

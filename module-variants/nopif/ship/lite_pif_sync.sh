@@ -25,7 +25,10 @@
 MODDIR=${0%/*}; [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/tricky_store
 CONFIG_DIR=/data/adb/tricky_store
 [ -f "$MODDIR/as_store.sh" ] && . "$MODDIR/as_store.sh"
-PIF_DIR=/data/adb/modules/playintegrityfix
+# PlayIntegrityFork's newer builds have an id of their own.
+for PIF_DIR in /data/adb/modules/playintegrityfix /data/adb/modules/playintegrityfork; do
+    [ -d "$PIF_DIR" ] && [ ! -f "$PIF_DIR/disable" ] && [ ! -f "$PIF_DIR/remove" ] && break
+done
 
 # Lite only, with a live module actually present.
 grep -q '^ENGINE=none' "$MODDIR/engine.sh" 2>/dev/null || exit 0
@@ -52,8 +55,10 @@ fi
 [ -n "$PIF_KIND" ] && [ -d "$PIF_DIR/zygisk" ] || exit 0
 # The active prop is whichever one actually carries the FINGERPRINT — Fork keeps it
 # in custom.pif.prop, inject-s in pif.prop (custom.pif.prop is only an override).
-SRC=""
-for _c in "$PIF_DIR/custom.pif.prop" "$PIF_DIR/pif.prop"; do
+# inject-s reads /data/adb/pif.prop ahead of both, where its own fetcher puts it.
+SRC=""; _own=""
+[ "$PIF_KIND" = inject ] && _own=/data/adb/pif.prop
+for _c in $_own "$PIF_DIR/custom.pif.prop" "$PIF_DIR/pif.prop"; do
     [ -s "$_c" ] && grep -q '^FINGERPRINT=' "$_c" 2>/dev/null && { SRC="$_c"; break; }
 done
 [ -n "$SRC" ] || exit 0
@@ -77,6 +82,7 @@ SED_I="sed -i"; [ -n "$BB" ] && SED_I="$BB sed -i"
 # set in our WebUI). PlayIntegrityFix inject-s is left untouched: it ships its own
 # full WebUI and the user manages spoofBuild / spoofProps / spoofVendingBuild there,
 # so we only mirror its fingerprint below and never fight its settings.
+CHANGED=0       # anything written this pass? a pass that writes nothing restarts nothing
 if [ "$PIF_KIND" = fork ]; then
     _svf=1
     _sdk=$(getprop ro.build.version.sdk 2>/dev/null)
@@ -85,6 +91,8 @@ if [ "$PIF_KIND" = fork ]; then
         _k=${_kv%%=*}; _v=${_kv#*=}
         _o=$(sed -n "s/^$_k=//p" "$AS_SPOOF" 2>/dev/null | head -1 | tr -d ' \t\r')
         [ -n "$_o" ] && _v="$_o"
+        grep -qxF "$_k=$_v" "$SRC" && continue
+        CHANGED=1
         if grep -q "^$_k=" "$SRC"; then $SED_I "s|^$_k=.*|$_k=$_v|" "$SRC"; else echo "$_k=$_v" >> "$SRC"; fi
     done
 else
@@ -96,24 +104,36 @@ else
             case "$_k" in ''|'#'*|*[!A-Za-z0-9_]*) continue ;; esac
             _v=$(printf '%s' "$_v" | tr -d ' \t\r')
             [ -n "$_v" ] || continue
+            grep -qxF "$_k=$_v" "$SRC" && continue
+            CHANGED=1
             if grep -q "^$_k=" "$SRC"; then $SED_I "s|^$_k=.*|$_k=$_v|" "$SRC"; else echo "$_k=$_v" >> "$SRC"; fi
         done < "$AS_SPOOF"
     fi
 fi
 
 # --- 2. mirror the PIF fingerprint into the engine's identity source --------
-cp -f "$SRC" "$CONFIG_DIR/pif.prop" 2>/dev/null
+# pif_watch.sh takes a new file there for one the user placed, imports it and turns the
+# automatic refresh off: say it is ours, whoever called this.
+if ! cmp -s "$SRC" "$CONFIG_DIR/pif.prop"; then
+    CHANGED=1
+    command -v st_set >/dev/null 2>&1 && st_set pif_last_auto_sha "$(sha256sum "$SRC" 2>/dev/null | cut -c1-64)"
+    cp -f "$SRC" "$CONFIG_DIR/pif.prop" 2>/dev/null
+fi
 chmod 600 "$CONFIG_DIR/pif.prop" 2>/dev/null
 
-# --- 3. patch level + teesim config from the fresh fingerprint --------------
+# --- 3. patch level + engine config from the fresh fingerprint --------------
 [ -f "$MODDIR/sync_patch.sh" ] && sh "$MODDIR/sync_patch.sh" >/dev/null 2>&1
 if [ -f "$MODDIR/attest.sh" ]; then
     . "$MODDIR/attest.sh"
     command -v teesim_gen_config >/dev/null 2>&1 && teesim_gen_config
+    command -v cmk_gen_config    >/dev/null 2>&1 && cmk_gen_config
+    command -v omk_gen_config    >/dev/null 2>&1 && omk_gen_config
 fi
 
 # --- 4. restart the PIF so Build reflects the re-asserted flags -------------
-if [ -f "$PIF_DIR/killpi.sh" ]; then
+if [ "$CHANGED" = 0 ]; then
+    :
+elif [ -f "$PIF_DIR/killpi.sh" ]; then
     sh "$PIF_DIR/killpi.sh" >/dev/null 2>&1
 else
     killall -9 com.google.android.gms.unstable 2>/dev/null

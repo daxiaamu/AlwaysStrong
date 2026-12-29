@@ -80,6 +80,7 @@ ENGINE=""; ATTEST=""; ATTEST_NAME=""
 # --nice-name=teesim), so both TEE engines show up under the same process name.
 case "$ATTEST" in
     trickystoreoss) ENGINE_PROC=TrickyStoreOSS ;;
+    cmk|omk)        ENGINE_PROC=keymint ;;
     *)              ENGINE_PROC=TEESimulator ;;
 esac
 
@@ -91,6 +92,7 @@ sec "Module"
 grep -E '^(name|version|versionCode|description)=' "$MODDIR/module.prop" 2>/dev/null
 echo "engine (PIF): ${ENGINE:-none}${ENGINE_NAME:+ ($ENGINE_NAME)}"
 echo "engine (attestation): ${ATTEST:-?}${ATTEST_NAME:+ ($ATTEST_NAME)}"
+echo "engine versions: $(tr '\n' ' ' < "$MODDIR/engines.prop" 2>/dev/null)"
 for f in disable remove update skip_mount .bootstrapped skipdelprop skippersistprop; do
     [ -e "$MODDIR/$f" ] && echo "module flag: $f"
 done
@@ -163,7 +165,7 @@ else
     echo "Magisk: no"
 fi
 # Zygisk providers publish their live injection state in their own description.
-for z in zygisksu rezygisk neozygisk; do
+for z in zygisksu rezygisk neozygisk nyazygisk; do
     [ -f "/data/adb/modules/$z/module.prop" ] && echo "$z: $(grep -m1 '^description=' "/data/adb/modules/$z/module.prop" | cut -d= -f2-)$([ -f "/data/adb/modules/$z/disable" ] && echo ' [DISABLED]')"
 done
 [ -d /data/adb/modules/zygisk_shamiko ] && echo "shamiko: present$([ -f /data/adb/shamiko/whitelist ] && echo ' (whitelist mode)')"
@@ -214,6 +216,23 @@ case "$ATTEST" in
         L=$(st_get teesim_loop); [ -n "$L" ] && echo "teesim loop pid $L alive: $(kill -0 "$L" 2>/dev/null && echo yes || echo NO)" ;;
     trickystoreoss)
         L=$(st_get ts_loop); [ -n "$L" ] && echo "TSOSS loop pid $L alive: $(kill -0 "$L" 2>/dev/null && echo yes || echo NO)" ;;
+    cmk|omk)
+        # One block for both: CustomMyKeymint is a fork of OhMyKeymint and kept
+        # every path, so the state to dump is identical. $ATTEST_NAME above
+        # already says which of the two is installed.
+        echo "--- $ATTEST_NAME state"
+        ls -la /data/misc/keystore/omk /data/adb/omk 2>/dev/null
+        # config.toml carries the per-device [crypto] secrets and the telephony
+        # identifiers, so redact both: a diagnostic log is meant to be shareable.
+        if [ -f /data/misc/keystore/omk/config.toml ]; then
+            sed -E 's/^([ \t]*(root_kek_seed|kak_seed|shared_secret_seed|shared_secret_nonce|auth_token_hmac_key|serial|imei|imei2|meid)[ \t]*=).*/\1 "<redacted>"/' \
+                /data/misc/keystore/omk/config.toml
+        fi
+        [ -f /data/misc/keystore/omk/injector.toml ] && cat /data/misc/keystore/omk/injector.toml
+        echo "gms uid (packages.list): $(sed -n 's/^com\.google\.android\.gms \([0-9]*\) .*/\1/p' /data/system/packages.list 2>/dev/null | head -1)"
+        echo "keymint log (tail):"; tail -40 /data/misc/keystore/omk/logs/keymint.log 2>/dev/null
+        echo "injector log (tail):"; tail -40 /data/misc/keystore/omk/logs/injector.log 2>/dev/null
+        L=$(st_get omk_loop); [ -n "$L" ] && echo "keymint bridge pid $L alive: $(kill -0 "$L" 2>/dev/null && echo yes || echo NO)" ;;
 esac
 
 sec "Spoofed fingerprint (safe to share)"

@@ -72,7 +72,10 @@ engine_install_pif() {
     _src="$1"
     [ -s "$_src" ] || return 1
     [ -f "$MODPATH/migrate.sh" ] || return 1
-    cp -f "$_src" "$MODPATH/pif.prop" 2>/dev/null
+    # migrate.sh puts the values through eval, as root. A fingerprint has no use for
+    # quotes, $, ` or \, so none of them gets that far, wherever the file came from.
+    sed -e 's/"//g' -e '/[$`\\]/d' "$_src" > "$MODPATH/pif.prop.new" 2>/dev/null &&
+        mv -f "$MODPATH/pif.prop.new" "$MODPATH/pif.prop"
     rm -f "$MODPATH/custom.pif.prop" "$MODPATH/custom.pif.json" 2>/dev/null
     # A file that is already a finished custom.pif.prop comes in two shapes,
     # and upstream migrate.sh refuses BOTH with "No migration required" (exit 1,

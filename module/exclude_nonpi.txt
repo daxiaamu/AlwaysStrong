@@ -1,0 +1,44 @@
+# Apps that do not use the Play Integrity API, so targeting them only adds load.
+# When "Exclude non-Play-Integrity apps" is on, build_target_txt.sh drops any of
+# these from the auto-target set (the Google stack, detectors, OEM wallet apps
+# and anything you add yourself are always kept). Xposed modules are excluded
+# separately, by the aswatcher APK scan.
+#
+# Seeded from TrickyStore-Addon's community list (KOWX712/Tricky-Addon-Update-
+# Target-List, more-exclude.json, Apache-2.0). One package id per line; '#' is a
+# comment. Edit freely.
+
+# Root managers
+com.topjohnwu.magisk
+io.github.vvb2060.magisk
+io.github.huskydg.magisk
+me.weishu.kernelsu
+com.rifsxd.ksunext
+com.sukisu.ultra
+me.bmax.apatch
+me.garfieldhan.apatch.next
+
+# Root / developer tools
+org.lsposed.manager
+com.termux
+bin.mt.plus
+bin.mt.plus.canary
+xzr.konabess
+io.github.a13e300.ksuwebui
+moe.shizuku.privileged.api
+com.dergoogler.mmrl
+com.dergoogler.mmrl.wx
+
+# Google apps that do not check Play Integrity
+org.swiftapps.swiftbackup
+com.google.android.apps.docs.editors.docs
+com.google.android.apps.docs.editors.sheets
+com.google.android.apps.docs.editors.slides
+com.google.android.keep
+com.google.android.apps.maps
+com.google.earth
+com.google.android.apps.translate
+com.android.chrome
+com.google.android.youtube
+com.google.android.apps.youtube.music
+org.zwanoo.android.speedtest

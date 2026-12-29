@@ -11,6 +11,7 @@ nightly:
         - module-variants/**/*
         - attest/**/*
         - native/**/*
+        - vendor/**/*
         - banner.png
         - build.sh
         - .gitlab-ci.yml
@@ -28,25 +29,32 @@ nightly:
     - bash build.sh --build-tag "$AS_BUILD_TAG"
     - bash build.sh --engine trickystoreoss --build-tag "$AS_BUILD_TAG"
     - bash build.sh --engine teesim --build-tag "$AS_BUILD_TAG"
+    - bash build.sh --engine cmk --build-tag "$AS_BUILD_TAG"
+    - bash build.sh --engine omk --build-tag "$AS_BUILD_TAG"
     - ls -la out/
-    # Stable, version-less copy of every variant so each has a permanent
-    # per-variant download link (GitLab serves a single artifact file by path):
-    #   https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-nopif-TEESIM.zip?job=nightly
-    # mirrors what nightly.link gives on the GitHub side. The versioned zips in
-    # out/ stay for the download-all artifact archive; module.prop inside still
-    # carries the real version + nightly tag, so the copy is only renamed.
+    # Two copies of every variant under out/latest, each at a permanent link:
+    #   AlwaysStrong-v1.0.7-CMK.zip   what docs/ADVANCED.md links to, so the file
+    #                                 people download says which version it is
+    #   AlwaysStrong-CMK.zip          the same without the version, for older links
+    #   https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-CMK.zip?job=nightly
+    # The three TEESimulator-RS zips get "-nightly" as well: a release zip has that
+    # exact name otherwise. The commit is in module.prop, only the files are renamed.
     - |
       set -eu
       mkdir -p out/latest
+      base_ver=$(sed -n 's/^version=//p' module/module.prop | tr -d '\r')
       for z in out/AlwaysStrong-*.zip; do
         base=$(basename "$z" .zip)                 # AlwaysStrong-<ver>-nopif-TEESIM
         rest=${base#"AlwaysStrong-${AS_ZIPVER}"}   # -nopif-TEESIM  (empty for default)
         [ "$rest" = "$base" ] && { echo "unexpected zip name: $base" >&2; exit 1; }
         cp "$z" "out/latest/AlwaysStrong${rest}.zip"
+        case "$rest" in
+          *-TSOSS|*-TEESIM|*-CMK|*-OMK) mv "$z" "out/latest/AlwaysStrong-${base_ver}${rest}.zip" ;;
+          *)                            mv "$z" "out/latest/AlwaysStrong-${base_ver}${rest}-nightly.zip" ;;
+        esac
       done
       ls -la out/latest/
   artifacts:
     paths:
-      - out/AlwaysStrong-*.zip
       - out/latest/*.zip
     expire_in: 90 days

@@ -32,8 +32,21 @@ esac
 [ -f "$MODPATH/as_store.sh" ] && . "$MODPATH/as_store.sh"
 : "${AS_LOGS:=/data/adb/tricky_store/alwaysstrong/logs}"
 mkdir -p "$AS_LOGS" 2>/dev/null
-rm -f "$AS_CONF" "$AS_SPOOF" "$AS_PKGS" 2>/dev/null
+# The custom-keybox switch is carried over (see "Deliberately kept" above). It
+# lives in the same file as everything else, so deleting the file used to reset
+# it to off, and the Action started below then fetched the mirror's keybox over
+# the user's own keybox.xml.
+_ck=""
+command -v as_get >/dev/null 2>&1 && _ck=$(as_get custom_keybox 2>/dev/null)
+rm -f "$AS_SPOOF" "$AS_PKGS" 2>/dev/null
+# In one move: with the switch off for a moment, a fetch running just then would
+# replace the user's keybox.
+_kv_lock "$AS_CONF"
+if [ "$_ck" = "1" ]; then echo "custom_keybox=1"; fi > "$AS_CONF.new.$$"
+mv -f "$AS_CONF.new.$$" "$AS_CONF"
+_kv_unlock "$AS_CONF"
 as_seed
+as_webui_notice 2>/dev/null
 # custom_pif is back at its default (off), so the Action below fetches a fresh
 # fingerprint over any imported one, dropping the now-stale imported-pif name too.
 command -v st_del >/dev/null 2>&1 && { st_del pif_name; st_del pif_model; }

@@ -14,6 +14,8 @@
 
 BASE_URL="${KEYBOX_BASE_URL:-http://evoker.qzz.io}"
 KEY_URL="$BASE_URL/key"
+# The list of every key, and the keys themselves, for pick_green below.
+LIST_BASE="${KEYBOX_LIST_URL:-https://evoker.qzz.io}"
 
 CONFIG_DIR=/data/adb/tricky_store
 TARGET="$CONFIG_DIR/keybox.xml"
@@ -165,21 +167,161 @@ if ! head -c 4096 "$TMP/keybox.xml" | grep -q "Keybox"; then
     log "decoded payload does not look like a keybox — discarding."
     exit 1
 fi
+# A download cut short mid-body still decodes to a file that STARTS like a
+# keybox, so the check above passes and the half file used to replace a working
+# keybox.xml. Only a complete one ends with the root element's closing tag.
+if ! tail -c 512 "$TMP/keybox.xml" | grep -q '</AndroidAttestation>'; then
+    log "decoded keybox is incomplete (no closing tag), discarding."
+    exit 1
+fi
 
-NEW_XML_HASH=$($SHA256 < "$TMP/keybox.xml" | awk '{print tolower($1)}')
+sha_of() { $SHA256 < "$1" | awk '{print tolower($1)}'; }
+NEW_XML_HASH=$(sha_of "$TMP/keybox.xml")
 DISK_HASH=""
-[ -s "$TARGET" ] && DISK_HASH=$($SHA256 < "$TARGET" | awk '{print tolower($1)}')
+[ -s "$TARGET" ] && DISK_HASH=$(sha_of "$TARGET")
+
+# ---- Prefer a green key ----
+# Google signs the boot state the provisioning phone was in into an RKP keybox, and
+# Duck Detector asks for a review ("Policy-backed attestation evidence needs review")
+# whenever that is not green. Play Integrity does not care, so the mirror may well
+# serve an orange one while the site also lists a green one that is just as STRONG.
+# When it does, that one is used instead. Off with prefer_green=0.
+#   state: kb_pick     = sha256 of the green key in use (empty: none, the mirror's is)
+#          kb_pick_for = sha256 of the mirror's key that was decided for
+#          kb_pick_at  = when, epoch seconds
+vb_of() { [ -n "$ABI" ] && [ -x "$ASFETCH" ] && "$ASFETCH" rkp-vbstate "$1" 2>/dev/null | head -1 | tr -d '\r\n'; }
+
+# list_strong <index> <not before>: "<sha256> <file> <name>" of every key graded
+# STRONG that is not revoked and still valid at <not before>, longest-lived first.
+list_strong() {
+    tr -d '\r\n' < "$1" | awk '{ gsub(/[{}]/,"\n&\n"); print }' | awk -v min="$2" '
+        function val(k,  v) {
+            if (!match(top, "\"" k "\"[ ]*:[ ]*\"[^\"]*\"")) return ""
+            v=substr(top,RSTART,RLENGTH); sub(/^"[^"]*"[ ]*:[ ]*"/,"",v); sub(/"$/,"",v); return v }
+        /^[{]/ { if (++d==1) top=""; next }
+        /^[}]/ {
+            if (d--!=1) next
+            if (val("status")!="strong" || top !~ /"crl_revoked"[ ]*:[ ]*false/) next
+            s=val("sha256_xml"); f=val("file"); n=val("filename"); e=substr(val("expires_at"),1,19)
+            sub(/[.]xml$/,"",n)
+            if (length(s)!=64 || s ~ /[^0-9a-f]/ || f !~ /^keys\/[A-Za-z0-9._-]+[.]xml$/) next
+            if (n !~ /^[A-Za-z0-9._-]+$/ || length(n)>64 || e<=min) next
+            print e, s, f, n
+            next }
+        d==1 { top=top $0 }' | sort -r | cut -d' ' -f2-
+}
+
+# Leaves the key to install in $TMP/keybox.xml and its hash in $NEW_XML_HASH.
+# Anything that goes wrong leaves the mirror's own key there.
+pick_green() {
+    as_on prefer_green || { st_del kb_pick; return 0; }
+    _vb=$(vb_of "$TMP/keybox.xml")
+    # green already, not an RKP keybox, or no parser for this CPU
+    case "$_vb" in ''|green) st_del kb_pick; return 0 ;; esac
+
+    _now=$(date +%s); _pick=$(st_get kb_pick); _at=$(st_get kb_pick_at)
+    case "$_at" in ''|*[!0-9]*) _at=0 ;; esac
+    # Decided already: the list is 100 KB, so it is only read again when the mirror
+    # moves to another key, the picked one stops being STRONG, or after six hours.
+    if [ "$(st_get kb_pick_for)" = "$NEW_XML_HASH" ] &&
+       [ "$_now" -ge "$_at" ] && [ $((_now - _at)) -lt 21600 ]; then
+        [ -n "$_pick" ] || return 0
+        case "$(st_get status_last)" in
+            *🔴*) ;;
+            *) if [ "$DISK_HASH" = "$_pick" ]; then
+                   NEW_XML_HASH="$_pick"; cp -f "$TARGET" "$TMP/keybox.xml"; return 0
+               fi ;;
+        esac
+    fi
+
+    _for="$NEW_XML_HASH"
+    # A day of life at least, or it would be replaced again right away.
+    _min=$(date -u -d "@$((_now + 86400))" +%Y-%m-%dT%H:%M:%S 2>/dev/null)
+    [ -n "$_min" ] || _min=$(date -u +%Y-%m-%dT%H:%M:%S)
+    _got=""
+    if try_fetch "$TMP/list" "$LIST_BASE/keys.json" && tail -c 8 "$TMP/list" | grep -q ']'; then
+        list_strong "$TMP/list" "$_min" | head -12 > "$TMP/strong"
+        while read -r _s _f _n; do
+            if [ "$_s" = "$DISK_HASH" ]; then cp -f "$TARGET" "$TMP/cand"
+            else try_fetch "$TMP/cand" "$LIST_BASE/$_f" < /dev/null || continue; fi
+            [ "$(sha_of "$TMP/cand")" = "$_s" ] || continue
+            tail -c 512 "$TMP/cand" | grep -q '</AndroidAttestation>' || continue
+            [ "$(vb_of "$TMP/cand")" = green ] || continue
+            _got="$_s"; break
+        done < "$TMP/strong"
+    elif [ -n "$_pick" ] && [ "$DISK_HASH" = "$_pick" ]; then
+        # the list did not come through: keep the key in use and ask next time
+        NEW_XML_HASH="$_pick"; cp -f "$TARGET" "$TMP/keybox.xml"; return 0
+    else
+        return 0
+    fi
+    if [ -n "$_got" ]; then
+        mv -f "$TMP/cand" "$TMP/keybox.xml"; NEW_XML_HASH="$_got"
+        st_set_multi kb_server_name "$_n" kb_server_sha "$_got"
+        log "the mirror's key is $_vb, using $_n (green) instead."
+    fi
+    st_set_multi kb_pick "$_got" kb_pick_for "$_for" kb_pick_at "$_now"
+}
+pick_green
+
+# kb_name: record the name the server gave this keybox (evokerrkey75), for the
+# Action and the WebUI's keybox card. $BASE_URL/key says nothing about the name,
+# meta.json does, together with the keybox's hash: a name is only taken when that
+# is the hash of the file we have, and is dropped when it belonged to another one.
+# Asked once per keybox. Best effort: without an answer there is simply no name.
+kb_name() {
+    [ "$(st_get kb_server_sha)" = "$NEW_XML_HASH" ] && [ -n "$(st_get kb_server_name)" ] && return 0
+    st_del kb_server_name
+    try_fetch "$TMP/meta.json" "$BASE_URL/meta.json" 2>/dev/null || return 0
+    grep -qi "\"sha256_xml\"[[:space:]]*:[[:space:]]*\"$NEW_XML_HASH\"" "$TMP/meta.json" || return 0
+    _srvname=$(sed -n 's/.*"filename"[[:space:]]*:[[:space:]]*"\([^"]*\)\.xml".*/\1/p' \
+                   "$TMP/meta.json" 2>/dev/null | head -1)
+    case "$_srvname" in
+        ''|*[!A-Za-z0-9._-]*) : ;;
+        *) [ "${#_srvname}" -le 64 ] && st_set_multi kb_server_name "$_srvname" kb_server_sha "$NEW_XML_HASH" ;;
+    esac
+}
+
+# Keep a copy of the automatic keybox: a custom one takes its place in $TARGET, and
+# switching that off puts the copy back at once, offline too, instead of leaving the
+# device without a key for as long as the download takes.
+# From the checked download, not from $TARGET, which may be the user's own by now.
+kb_save() {
+    [ "$(sha_of "$AS_KB_SAVED" 2>/dev/null)" = "$NEW_XML_HASH" ] && return 0
+    ( umask 077; cp -f "$TMP/keybox.xml" "$AS_KB_SAVED.new" ) 2>/dev/null
+    if [ "$(sha_of "$AS_KB_SAVED.new" 2>/dev/null)" = "$NEW_XML_HASH" ]; then
+        chmod 600 "$AS_KB_SAVED.new" && mv -f "$AS_KB_SAVED.new" "$AS_KB_SAVED"
+    else
+        rm -f "$AS_KB_SAVED.new"
+    fi
+}
 
 # ---- Change detection (compare actual on-disk XML, not a side-state) ---
 if [ -n "$DISK_HASH" ] && [ "$DISK_HASH" = "$NEW_XML_HASH" ]; then
     log "already up to date."
+    kb_save
+    as_on custom_keybox || st_del keybox_name      # the name of a file that is gone
+    kb_name
     exit 2
 fi
 
 # ---- Atomic replace ----
-mv -f "$TMP/keybox.xml" "$TARGET" || { log "mv to $TARGET failed."; exit 1; }
+# Imported while this was downloading: the user's own keybox stays.
+kb_save
+_kv_lock "$AS_KB_LOCK"
+if as_on custom_keybox; then
+    _kv_unlock "$AS_KB_LOCK"
+    log "custom keybox set meanwhile, leaving it alone."
+    exit 2
+fi
+
+mv -f "$TMP/keybox.xml" "$TARGET" || { _kv_unlock "$AS_KB_LOCK"; log "mv to $TARGET failed."; exit 1; }
 chmod 600 "$TARGET"
+st_del keybox_name      # that was the file this one replaces
+_kv_unlock "$AS_KB_LOCK"
 log "$TARGET updated ($(wc -c < "$TARGET") bytes)."
+
+kb_name
 
 # Tell the attestation engine the keybox changed. TEESimulator-RS and
 # TrickyStoreOSS watch this directory themselves; JingMatrix TEESimulator only
@@ -193,4 +335,7 @@ if [ -f "$_md/attest.sh" ]; then
     ( MODPATH="$_md"; . "$_md/attest.sh" 2>/dev/null
       command -v attest_notify >/dev/null 2>&1 && attest_notify ) >/dev/null 2>&1
 fi
+# A new keybox can carry a different RKP brand: note it, and let the Manufacturer
+# Matcher module follow it when it is installed.
+[ -f "$_md/matcher_sync.sh" ] && MODPATH="$_md" sh "$_md/matcher_sync.sh" >/dev/null 2>&1
 exit 0

@@ -9,13 +9,24 @@ MODPATH="${0%/*}"
 # belong to processes that died with the last boot, and a line that outlives
 # the process it names only makes a log harder to read.
 [ -n "$AS_TMP" ] && rm -rf "$AS_TMP"/* 2>/dev/null
-command -v st_del >/dev/null 2>&1 && { st_del refresh; st_del ts_loop; st_del teesim_loop; }
+command -v st_del >/dev/null 2>&1 && {
+    for _k in refresh ts_loop teesim_loop omk_loop pifwatch_pid; do st_del "$_k"; done; }
 
 # Our PIF zygisk binary is binary-patched at build time to read its dex/config
 # from /data/adb/modules/tricky_store (our module dir) instead of the upstream
 # hardcoded /data/adb/modules/playintegrityfix. So there is NO separate
 # playintegrityfix folder to create here — everything lives under our module.
-[ -f "$MODPATH/common_setup.sh" ] && . $MODPATH/common_setup.sh
+#
+# PlayIntegrityFork's common_setup.sh writes its whole list of ROM spoof toggles
+# on every custom ROM. rom_spoof_block.sh below sets the same toggles, but only
+# those the ROM reads, so keep the first pass from writing them: deleting them
+# again afterwards leaves holes in the prop area, which detectors look for. With
+# "Block ROM spoof" off as well: it would switch the ROM's spoof off again.
+if [ -f "$MODPATH/common_setup.sh" ]; then
+    [ -f "$MODPATH/rom_spoof_block.sh" ] && persistprop() { :; }
+    . $MODPATH/common_setup.sh
+    . $MODPATH/common_func.sh   # persistprop back to the real one
+fi
 
 # --- DenyList: intentionally NOT managed ---------------------------------
 # We must never force "Enforce DenyList" on. With Zygisk Next / ReZygisk /
@@ -60,6 +71,19 @@ if [ -n "$VBMETA_BLK" ]; then
     VBMETA_SIZE=$(blockdev --getsize64 "$VBMETA_BLK" 2>/dev/null)
     [ -n "$VBMETA_SIZE" ] && resetprop_if_diff ro.boot.vbmeta.size "$VBMETA_SIZE"
 fi
+# The digest itself: service.sh works it out a minute into the boot, since reading
+# the partition can stall early boot on some Xiaomis, and keeps the result in
+# state. Once it is known, set it here, or every app opened in that first minute
+# finds it empty. A value the bootloader reports stays as it is.
+case "$(resetprop ro.boot.vbmeta.digest 2>/dev/null)" in
+    *[!0]*) ;;
+    *)
+        VBMETA_DIGEST=$(command -v st_get >/dev/null 2>&1 && st_get boot_hash | tr 'A-F' 'a-f' | tr -d ' \t\r\n')
+        case "$VBMETA_DIGEST" in
+            *[!0-9a-f]*) ;;
+            *[!0]*) [ "${#VBMETA_DIGEST}" -eq 64 ] && resetprop -n ro.boot.vbmeta.digest "$VBMETA_DIGEST" ;;
+        esac ;;
+esac
 
 # Build tags / type — all variants (system, vendor, product, system_ext, etc.)
 for PROP in $(resetprop | grep -oE 'ro.*.build.tags'); do
@@ -106,4 +130,41 @@ fi
 # before GMS starts. Gated by rom_spoof_block in alwaysstrong/config.
 if [ -x "$MODPATH/rom_spoof_block.sh" ]; then
     sh "$MODPATH/rom_spoof_block.sh" 2>/dev/null || true
+fi
+
+# --- Clean ROM traces (clean_rom_traces, default on) ----------------------
+# A custom ROM's build name ("lineage_raphael-userdebug 16 BP2A... test-keys") is
+# readable by every app as Build.DISPLAY. Show the plain build id instead, the way
+# a stock build does. Nothing else is touched: the ROM version, the updater and
+# the fast-charge switch read other props (see hide_rom_markers for those).
+# The original is kept in state, rom_spoof_block.sh recognises ROMs by it. Not
+# persistent: with the switch off, the ROM's own name is back on the next boot.
+_did=$(resetprop ro.build.display.id 2>/dev/null)
+_bid=$(resetprop ro.build.id 2>/dev/null)
+_orig=""
+if as_on clean_rom_traces && [ -n "$_bid" ] && [ "$_did" != "$_bid" ]; then
+    case "$(printf '%s' "$_did" | tr 'A-Z' 'a-z')" in
+        *lineage*|*crdroid*|*aospa*|*paranoid*|*pixelexperience*|*evolution*|*omnirom*|*havoc*|*resurrection*|*userdebug*|*test-keys*)
+            _orig=$_did
+            st_set rom_display_id "$_did"
+            resetprop -n ro.build.display.id "$_bid" 2>/dev/null ;;
+    esac
+fi
+[ -z "$_orig" ] && [ -n "$(st_get rom_display_id 2>/dev/null)" ] && st_del rom_display_id
+
+# --- Manufacturer Matcher --------------------------------------------------
+# Zygote reads the manufacturer once, right after this stage. The Matcher module
+# sets it from its own post-fs-data.sh, but root managers do not promise which
+# module goes first, and the value below has to be the final one.
+if [ -f "$MODPATH/matcher_sync.sh" ]; then
+    sh "$MODPATH/matcher_sync.sh" >/dev/null 2>&1 || true
+fi
+# The manufacturer Play services will name in an attestation request until the next
+# boot: zygote reads it from these props right after this script and keeps it,
+# however often the matcher changes the prop later. The two keymint engines refuse
+# a request that differs from their own config, so they are given THIS value.
+if command -v st_set >/dev/null 2>&1; then
+    _v=$(getprop ro.product.manufacturer_for_attestation 2>/dev/null)
+    case "$_v" in ''|unknown) _v=$(getprop ro.product.vendor.manufacturer 2>/dev/null) ;; esac
+    st_set rkp_boot_att "$_v"
 fi

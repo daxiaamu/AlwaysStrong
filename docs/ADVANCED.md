@@ -1,53 +1,55 @@
 # AlwaysStrong — advanced: optional engines, building, repo layout
 
 Everything on this page is optional. The three release zips on the
-[Releases](https://github.com/evoker0/AlwaysStrong/releases/latest) page are what
+[Releases](https://gitlab.com/Evokerr/AlwaysStrong/-/releases) page are what
 almost everyone should install — see **Which build to download** in the
 [README](../README.md).
 
-## Optional keystore engines (`-TSOSS`, `-TEESIM`)
+## CMK, OMK and the other keystore engines
 
-The release zips fake hardware key attestation with **TEESimulator-RS**. Two
-alternative keystore engines are wired into the same module and can be built for
-any of the three Play Integrity lines (Fork / inject / Lite). They are **never
-attached to releases** — they live in the nightly builds:
+**On Android 13 or newer with an arm64 phone we strongly recommend CMK or OMK.**
+Both put a full software KeyMint in place of the simulated one.
 
-- **Nightly builds (direct download)** — every nightly run builds all nine zips,
-  each as its own artifact. The **latest** build of any line is always at a
-  permanent [nightly.link](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main)
-  URL, no GitHub login needed:
+| Play Integrity engine | CMK (CustomMyKeymint) | OMK (OhMyKeymint) |
+|---|---|---|
+| **PlayIntegrityFork (default, start here)** | [Download](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-CMK.zip?job=nightly) | [Download](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-OMK.zip?job=nightly) |
+| PlayIntegrityFix inject-s | [Download](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-CMK.zip?job=nightly) | [Download](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-OMK.zip?job=nightly) |
+| Lite, without a bundled PIF | [Download](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-CMK.zip?job=nightly) | [Download](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-OMK.zip?job=nightly) |
+| Needs | arm64, Android 12+ | arm64, Android 13+ |
 
-  | Line | Latest nightly |
-  |---|---|
-  | Default (PlayIntegrityFork + TEESimulator-RS) | [AlwaysStrong.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong.zip) |
-  | inject + TEESimulator-RS | [AlwaysStrong-inject.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-inject.zip) |
-  | Lite + TEESimulator-RS | [AlwaysStrong-nopif.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-nopif.zip) |
-  | Fork + TrickyStoreOSS | [AlwaysStrong-TSOSS.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-TSOSS.zip) |
-  | inject + TrickyStoreOSS | [AlwaysStrong-inject-TSOSS.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-inject-TSOSS.zip) |
-  | Lite + TrickyStoreOSS | [AlwaysStrong-nopif-TSOSS.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-nopif-TSOSS.zip) |
-  | Fork + TEESimulator (JingMatrix) | [AlwaysStrong-TEESIM.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-TEESIM.zip) |
-  | inject + TEESimulator (JingMatrix) | [AlwaysStrong-inject-TEESIM.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-inject-TEESIM.zip) |
-  | Lite + TEESimulator (JingMatrix) | [AlwaysStrong-nopif-TEESIM.zip](https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-nopif-TEESIM.zip) |
+- **Try CMK first, then OMK.** Install only one: flash the zip over what you have and reboot. Settings and keybox stay.
+- **To go back,** flash the release zip over it.
+- **They do not update themselves.** Come back here for a newer one.
 
-  The **GitLab** nightly pipeline builds the same nine zips and serves each one
-  at a permanent per-variant link too (no login, the `latest` copy is overwritten
-  every run):
+### All nightly builds
+
+The release zips fake hardware key attestation with **TEESimulator-RS**. The other
+engines (CMK, OMK, TrickyStoreOSS, TEESimulator by JingMatrix) can be built for any
+of the three Play Integrity lines (Fork / inject / Lite). They are **never attached
+to releases**, they live in the nightly builds:
+
+- **Direct download**: every nightly run builds all 15 zips and serves each one at
+  a permanent link (no login, the `latest` copy is overwritten every run):
 
   | Line | Latest nightly (GitLab) |
   |---|---|
-  | Default (PlayIntegrityFork + TEESimulator-RS) | [AlwaysStrong.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong.zip?job=nightly) |
-  | inject + TEESimulator-RS | [AlwaysStrong-inject.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-inject.zip?job=nightly) |
-  | Lite + TEESimulator-RS | [AlwaysStrong-nopif.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-nopif.zip?job=nightly) |
-  | Fork + TrickyStoreOSS | [AlwaysStrong-TSOSS.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-TSOSS.zip?job=nightly) |
-  | inject + TrickyStoreOSS | [AlwaysStrong-inject-TSOSS.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-inject-TSOSS.zip?job=nightly) |
-  | Lite + TrickyStoreOSS | [AlwaysStrong-nopif-TSOSS.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-nopif-TSOSS.zip?job=nightly) |
-  | Fork + TEESimulator (JingMatrix) | [AlwaysStrong-TEESIM.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-TEESIM.zip?job=nightly) |
-  | inject + TEESimulator (JingMatrix) | [AlwaysStrong-inject-TEESIM.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-inject-TEESIM.zip?job=nightly) |
-  | Lite + TEESimulator (JingMatrix) | [AlwaysStrong-nopif-TEESIM.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-nopif-TEESIM.zip?job=nightly) |
+  | Default (PlayIntegrityFork + TEESimulator-RS) | [AlwaysStrong-v1.0.7-nightly.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nightly.zip?job=nightly) |
+  | inject + TEESimulator-RS | [AlwaysStrong-v1.0.7-inject-nightly.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-nightly.zip?job=nightly) |
+  | Lite + TEESimulator-RS | [AlwaysStrong-v1.0.7-nopif-nightly.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-nightly.zip?job=nightly) |
+  | Fork + TrickyStoreOSS | [AlwaysStrong-v1.0.7-TSOSS.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-TSOSS.zip?job=nightly) |
+  | inject + TrickyStoreOSS | [AlwaysStrong-v1.0.7-inject-TSOSS.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-TSOSS.zip?job=nightly) |
+  | Lite + TrickyStoreOSS | [AlwaysStrong-v1.0.7-nopif-TSOSS.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-TSOSS.zip?job=nightly) |
+  | Fork + TEESimulator (JingMatrix) | [AlwaysStrong-v1.0.7-TEESIM.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-TEESIM.zip?job=nightly) |
+  | inject + TEESimulator (JingMatrix) | [AlwaysStrong-v1.0.7-inject-TEESIM.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-TEESIM.zip?job=nightly) |
+  | Lite + TEESimulator (JingMatrix) | [AlwaysStrong-v1.0.7-nopif-TEESIM.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-TEESIM.zip?job=nightly) |
+  | Fork + CustomMyKeymint | [AlwaysStrong-v1.0.7-CMK.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-CMK.zip?job=nightly) |
+  | inject + CustomMyKeymint | [AlwaysStrong-v1.0.7-inject-CMK.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-CMK.zip?job=nightly) |
+  | Lite + CustomMyKeymint | [AlwaysStrong-v1.0.7-nopif-CMK.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-CMK.zip?job=nightly) |
+  | Fork + OhMyKeymint | [AlwaysStrong-v1.0.7-OMK.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-OMK.zip?job=nightly) |
+  | inject + OhMyKeymint | [AlwaysStrong-v1.0.7-inject-OMK.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-inject-OMK.zip?job=nightly) |
+  | Lite + OhMyKeymint | [AlwaysStrong-v1.0.7-nopif-OMK.zip](https://gitlab.com/Evokerr/AlwaysStrong/-/jobs/artifacts/main/raw/out/latest/AlwaysStrong-v1.0.7-nopif-OMK.zip?job=nightly) |
 
- The same artifacts are on the
-  [Actions tab](https://github.com/evoker0/AlwaysStrong/actions/workflows/nightly.yml)
-  under the latest run (GitHub login required there). Nightlies are untested
+  Nightlies are untested
   snapshots of `main`, built by every push that changes something a zip is made
   of (`module/`, `module-variants/`, `attest/`, `native/`, `build.sh`) and kept
   for 90 days — a README or CHANGELOG commit does not spend a build, and there
@@ -55,8 +57,7 @@ attached to releases** — they live in the nightly builds:
   same form the rest of the TrickyStore family uses (`v1.4.1 (245-72b2e84-release)`
   there): `v<ver> (<commits>-<sha>-nightly)` in the manager, in the WebUI and in
   a collected log — the Action screen keeps the plain `v<ver>`, it has three
-  lines to work with — with the zip inside the artifact named
-  `AlwaysStrong-<ver>-<commits>-<sha>-nightly.zip`. So the exact commit it was
+  lines to work with. The file name carries the version only. So the exact commit it was
   built from is always visible and it can never be mistaken for the release of
   the same `<ver>`. The `versionCode` stays the release's (upstream puts the
   commit count there), so your manager still offers the next release as an
@@ -66,10 +67,10 @@ attached to releases** — they live in the nightly builds:
 
 | Zip | PI engine | Keystore | Notes |
 |---|---|---|---|
-| `AlwaysStrong-<ver>-TSOSS.zip` | PlayIntegrityFork | [TrickyStoreOSS](https://github.com/beakthoven/TrickyStoreOSS) | Open-source TrickyStore keystore. Reads the same `/data/adb/tricky_store/`. |
+| `AlwaysStrong-<ver>-TSOSS.zip` | PlayIntegrityFork | TrickyStoreOSS | Open-source TrickyStore keystore. Reads the same `/data/adb/tricky_store/`. |
 | `AlwaysStrong-<ver>-inject-TSOSS.zip` | PlayIntegrityFix (inject-s) | TrickyStoreOSS | inject-s **and** TrickyStoreOSS. |
 | `AlwaysStrong-<ver>-nopif-TSOSS.zip` | none (Lite) | TrickyStoreOSS | Lite on TrickyStoreOSS. |
-| `AlwaysStrong-<ver>-TEESIM.zip` | PlayIntegrityFork | [TEESimulator (JingMatrix)](https://github.com/JingMatrix/TEESimulator) | The original TEESimulator. 64-bit only. |
+| `AlwaysStrong-<ver>-TEESIM.zip` | PlayIntegrityFork | TEESimulator (JingMatrix) | The original TEESimulator. 64-bit only. |
 | `AlwaysStrong-<ver>-inject-TEESIM.zip` | PlayIntegrityFix (inject-s) | TEESimulator (JingMatrix) | inject-s **and** the JingMatrix TEESimulator. |
 | `AlwaysStrong-<ver>-nopif-TEESIM.zip` | none (Lite) | TEESimulator (JingMatrix) | Lite on the JingMatrix TEESimulator — read the note below. |
 
@@ -116,9 +117,9 @@ Output lands in `out/`:
 
 The keystore backend is chosen with `--engine`:
 
-- **`tee`** — [TEESimulator-RS](https://github.com/Enginex0/TEESimulator-RS) (default, Rust port). Reads `/data/adb/tricky_store/`.
-- **`trickystoreoss`** — the open-source [TrickyStoreOSS](https://github.com/beakthoven/TrickyStoreOSS). Also reads `/data/adb/tricky_store/`. `-TSOSS` suffix.
-- **`teesim`** — the original [TEESimulator by JingMatrix](https://github.com/JingMatrix/TEESimulator) (Kotlin control daemon + native KeyMint interceptor). Uses its own `/data/adb/teesim/config.json`; `attest/teesim.sh` bridges the shared keybox + target list into it. 64-bit only. `-TEESIM` suffix.
+- **`tee`** — TEESimulator-RS (default, Rust port). Reads `/data/adb/tricky_store/`.
+- **`trickystoreoss`** — the open-source TrickyStoreOSS. Also reads `/data/adb/tricky_store/`. `-TSOSS` suffix.
+- **`teesim`** — the original TEESimulator by JingMatrix (Kotlin control daemon + native KeyMint interceptor). Uses its own `/data/adb/teesim/config.json`; `attest/teesim.sh` bridges the shared keybox + target list into it. 64-bit only. `-TEESIM` suffix.
 
 To build an engine from a local upstream ZIP instead of the pinned download:
 
@@ -196,10 +197,9 @@ files away.
 
 `build.sh` packages the committed prebuilt binaries as they are unless a Rust
 toolchain with `cargo-ndk` and an Android NDK is present *and* the sources are
-newer. After editing `native/asfetch/src`, either run `scripts/build-asfetch.sh`
-locally or run the **Native binaries** workflow from the Actions tab (tick
-*commit* to push the rebuilt prebuilts to `main`). The release and nightly
-workflows never compile — they ship what is committed.
+newer. After editing `native/asfetch/src`, run `scripts/build-asfetch.sh` locally
+and commit the rebuilt prebuilts. The release and nightly builds never compile
+them, they ship what is committed.
 
 ## Upstream updates
 
@@ -213,11 +213,3 @@ That bumps TEESimulator-RS in `build.sh` and each line's Play Integrity engine i
 its own `build.conf` to the newest upstream release — **prereleases included**,
 which is where TEESimulator-RS publishes its freshest builds — and rebuilds.
 Drop `--build` to only bump, add `--stable-only` to ignore prereleases.
-
-A weekly GitHub Action (`upstream-auto-release`) runs the same check and, when
-TEESimulator-RS or a line's Play Integrity engine moved, **auto-releases**: it
-bumps the module by one patch version (e.g. `v1.0.4` → `v1.0.5`), writes an
-English changelog entry describing exactly what updated, rebuilds the three
-release zips, and publishes a GitHub release. When only the optional engines
-(TrickyStoreOSS / TEESimulator) move, their pins are refreshed and committed but
-no release is cut.

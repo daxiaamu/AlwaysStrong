@@ -39,12 +39,22 @@ const XPOSED_PKGS: &[&str] = &[
     "com.topjohnwu.lsplant.manager",
 ];
 
+// Kept in step with conflict_scan.sh (CONFLICTS + PIF_CONFLICTS). This list is
+// log-only: it counts active conflicts for the service watchdog; the actual
+// disabling is conflict_scan.sh's job. "teesim" is the JingMatrix TEESimulator
+// module id (TEESimulator-RS ships under our own id, tricky_store, so it never
+// coexists). The PIF-family ids are conflicts only on a Fork/inject line, but
+// counting them on Lite too is harmless: Lite ships no aswatcher-relevant hook
+// and the number is only logged.
 const CONFLICT_MODS: &[&str] = &[
     "playintegrityfix", "playintegrityfork", "play_integrity_fix",
-    "playcurl", "playcurlNEXT", "tricky_store_v2", "TrickyStore",
-    "tee_simulator", "TEESimulator", "TEESimulator-RS",
+    "playcurl", "playcurlNEXT", "pif_strong", "pif_force",
+    "tricky_store_v2", "TrickyStore",
+    "tee_simulator", "TEESimulator", "TEESimulator-RS", "teesim",
     "safetynet-fix", "Universal_SafetyNet_Fix", "MagiskHidePropsConf",
-    "pif_strong", "pif_force",
+    "TA_utl", "tricky_addon", "TA_enhanced", "tsupport-advance",
+    "Yurikey", "specter",
+    "oh_my_keymint", "omk_control", "duck-toolbox",
 ];
 
 fn log_msg(msg: &str) {

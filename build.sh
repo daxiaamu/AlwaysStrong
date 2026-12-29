@@ -12,16 +12,29 @@
 #
 # Two orthogonal axes:
 #   --variant  fork | inject | nopif          the Play Integrity line
-#   --engine   tee | trickystoreoss | teesim  the attestation backend (keystore).
+#   --engine   tee | trickystoreoss | teesim | cmk | omk
+#                                   the attestation backend (keystore).
 #                                   Default tee. tee/trickystoreoss read
 #                                   /data/adb/tricky_store/; teesim uses its own
-#                                   /data/adb/teesim/config.json (bridged for it).
+#                                   /data/adb/teesim/config.json, and cmk/omk
+#                                   /data/misc/keystore/omk/ (all bridged).
 #
 # Attestation engines:
 #   tee             TEESimulator-RS, Enginex0 (Rust port; leaf-hack works for every app)
 #   trickystoreoss  TrickyStoreOSS, beakthoven (open source; classes.dex + libinject.so)
 #   teesim          TEESimulator, JingMatrix (the original; Kotlin daemon + KeyMint
 #                   interceptor; 64-bit only; -TEESIM suffix)
+#   cmk             CustomMyKeymint, ITxiao6666 (third-party FORK of qwq233's
+#                   OhMyKeymint; Rust KeyMint binary + keystore2 injector, its own
+#                   /data/misc/keystore/omk config; 64-bit only; -CMK suffix)
+#   omk             OhMyKeymint, qwq233 (the ORIGINAL the line above forks; same
+#                   two binaries and the same config paths, a smaller schema;
+#                   arm64-v8a + Android 13 only; -OMK suffix)
+#
+# cmk and omk write the SAME /data/misc/keystore/omk/ files, so a device can only
+# run one of them at a time: flashing the other line over it is supported (each
+# adapter repairs the config keys the other engine's parser rejects) but the two
+# are never installed side by side.
 #
 # Usage:
 #   ./build.sh                              # all lines, TEESimulator-RS engine
@@ -34,8 +47,14 @@
 #   ./build.sh --tee-file PATH              # use a LOCAL TEESimulator-RS zip, skip the download
 #   ./build.sh --tsoss v3.0.0               # override the TrickyStoreOSS release tag
 #   ./build.sh --tsoss-file PATH            # use a LOCAL TrickyStoreOSS zip, skip the download
+#   ./build.sh --engine cmk                 # all lines, CustomMyKeymint / CMK (-CMK)
 #   ./build.sh --teesim canary-63           # override the TEESimulator (JingMatrix) tag
 #   ./build.sh --teesim-file PATH           # use a LOCAL TEESimulator (JingMatrix) zip
+#   ./build.sh --cmk v1.4.6-299-8154d0f     # override the CustomMyKeymint release tag
+#   ./build.sh --cmk-file PATH              # use a LOCAL CustomMyKeymint zip
+#   ./build.sh --engine omk                 # all lines, OhMyKeymint / OMK (-OMK)
+#   ./build.sh --omk 1.3.0-7742865          # override the OhMyKeymint release tag
+#   ./build.sh --omk-file PATH              # use a LOCAL OhMyKeymint zip
 #   ./build.sh --pif v16                    # override the PIF tag  (needs --variant)
 #   ./build.sh --pif-file PATH              # use a LOCAL PIF zip   (needs --variant)
 #   ./build.sh --clean                      # wipe build/ first
@@ -47,7 +66,8 @@
 #                                           # versionCode untouched. CI passes
 #                                           # <commits>-<sha>-nightly.
 #
-# Output (-TSOSS = TrickyStoreOSS, -TEESIM = TEESimulator/JingMatrix; plain = RS):
+# Output (-TSOSS = TrickyStoreOSS, -TEESIM = TEESimulator/JingMatrix,
+#         -CMK = CustomMyKeymint, -OMK = OhMyKeymint; plain = RS):
 #   out/AlwaysStrong-<ver>.zip               PlayIntegrityFork          + TEESimulator-RS
 #   out/AlwaysStrong-<ver>-inject.zip        PlayIntegrityFix inject-s  + TEESimulator-RS
 #   out/AlwaysStrong-<ver>-nopif.zip         PIF-less / Lite            + TEESimulator-RS
@@ -57,6 +77,12 @@
 #   out/AlwaysStrong-<ver>-TEESIM.zip        PlayIntegrityFork          + TEESimulator (JingMatrix)
 #   out/AlwaysStrong-<ver>-inject-TEESIM.zip PlayIntegrityFix inject-s  + TEESimulator (JingMatrix)
 #   out/AlwaysStrong-<ver>-nopif-TEESIM.zip  PIF-less / Lite            + TEESimulator (JingMatrix)
+#   out/AlwaysStrong-<ver>-CMK.zip           PlayIntegrityFork          + CustomMyKeymint
+#   out/AlwaysStrong-<ver>-inject-CMK.zip    PlayIntegrityFix inject-s  + CustomMyKeymint
+#   out/AlwaysStrong-<ver>-nopif-CMK.zip     PIF-less / Lite            + CustomMyKeymint
+#   out/AlwaysStrong-<ver>-OMK.zip           PlayIntegrityFork          + OhMyKeymint
+#   out/AlwaysStrong-<ver>-inject-OMK.zip    PlayIntegrityFix inject-s  + OhMyKeymint
+#   out/AlwaysStrong-<ver>-nopif-OMK.zip     PIF-less / Lite            + OhMyKeymint
 #
 # CI / nightly builds live as GitHub Actions artifacts, not release assets, so
 # fetch them yourself (e.g. `gh run download -R osm0sis/PlayIntegrityFork -D ci`)
@@ -84,8 +110,29 @@ TSOSS_ASSET_DEFAULT="Tricky-Store-OSS-v3.1.0-172-41383f5-Release.zip"
 # keystore2. It uses its own /data/adb/teesim/config.json layout, so attest/
 # teesim.sh bridges the AlwaysStrong keybox + target list into it. Only used with
 # --engine teesim. Pinned here; --teesim / --teesim-file override. 64-bit only.
-TEESIM_TAG_DEFAULT="canary-76"
-TEESIM_ASSET_DEFAULT="TEESimulator-v4.0-76-06f9f2e-Release.zip"
+TEESIM_TAG_DEFAULT="canary-77"
+TEESIM_ASSET_DEFAULT="TEESimulator-v4.0-77-83f75fc-Release.zip"
+
+# CustomMyKeymint (ITxiao6666): a third-party fork of qwq233/OhMyKeymint: a full
+# Rust KeyMint service plus a one-shot injector for keystore2, supervised by two
+# sh daemons. It uses its own /data/misc/keystore/omk/{config.toml,injector.toml,
+# keybox.xml}, so attest/cmk.sh bridges the AlwaysStrong keybox, the active pif's
+# identity/patch and the target list into it. Only used with --engine cmk. Pinned
+# here; --cmk / --cmk-file override. 64-bit only (upstream ships arm64-v8a).
+CMK_TAG_DEFAULT="v1.4.6-299-8154d0f"
+CMK_ASSET_DEFAULT="CustomMyKeymint-1.4.6-299-8154d0f-release.zip"
+
+# OhMyKeymint (qwq233): the ORIGINAL that CustomMyKeymint above forks. Same two
+# binaries (keymint + inject) under the same libs/<abi>/ layout, the same two sh
+# daemons, and the same /data/misc/keystore/omk/ + /data/adb/omk paths, so
+# attest/omk.sh is attest/cmk.sh adapted to the differences, not a copy; see its
+# header for the list. Pinned here; --omk / --omk-file override. Version numbers
+# are NOT comparable with the fork's: the fork is at 1.4.6 and upstream at 1.3.0
+# because they count their own commits, so the two pins are tracked separately
+# and neither is ever compared against the other.
+# Its releases ship a -release- and a -debug- asset; only the first is wanted.
+OMK_TAG_DEFAULT="1.3.0-7742865"
+OMK_ASSET_DEFAULT="OhMyKeymint-release-arm64-v8a-1.3.0-7742865.zip"
 
 TEE_TAG="$TEE_TAG_DEFAULT"
 TEE_ASSET="$TEE_ASSET_DEFAULT"
@@ -93,11 +140,17 @@ TSOSS_TAG="$TSOSS_TAG_DEFAULT"
 TSOSS_ASSET="$TSOSS_ASSET_DEFAULT"
 TEESIM_TAG="$TEESIM_TAG_DEFAULT"
 TEESIM_ASSET="$TEESIM_ASSET_DEFAULT"
-ENGINE_KIND="tee"          # tee (default) | trickystoreoss | teesim
+CMK_TAG="$CMK_TAG_DEFAULT"
+CMK_ASSET="$CMK_ASSET_DEFAULT"
+OMK_TAG="$OMK_TAG_DEFAULT"
+OMK_ASSET="$OMK_ASSET_DEFAULT"
+ENGINE_KIND="tee"          # tee (default) | trickystoreoss | teesim | cmk | omk
 DO_CLEAN=0
 TEE_FILE=""
 TSOSS_FILE=""
 TEESIM_FILE=""
+CMK_FILE=""
+OMK_FILE=""
 PIF_FILE=""
 PIF_TAG_OVERRIDE=""
 PIF_ASSET_OVERRIDE=""
@@ -114,6 +167,12 @@ while [[ $# -gt 0 ]]; do
         --teesim)     TEESIM_TAG="$2"; shift 2 ;;
         --teesim-asset) TEESIM_ASSET="$2"; shift 2 ;;
         --teesim-file) TEESIM_FILE="$2"; shift 2 ;;
+        --cmk)        CMK_TAG="$2"; shift 2 ;;
+        --cmk-asset)  CMK_ASSET="$2"; shift 2 ;;
+        --cmk-file)   CMK_FILE="$2"; shift 2 ;;
+        --omk)        OMK_TAG="$2"; shift 2 ;;
+        --omk-asset)  OMK_ASSET="$2"; shift 2 ;;
+        --omk-file)   OMK_FILE="$2"; shift 2 ;;
         --engine)     ENGINE_KIND="$2"; shift 2 ;;
         --pif)        PIF_TAG_OVERRIDE="$2"; shift 2 ;;
         --pif-asset)  PIF_ASSET_OVERRIDE="$2"; shift 2 ;;
@@ -139,12 +198,16 @@ TSOSS_TAG=$(strip_cr "$TSOSS_TAG")
 TSOSS_ASSET=$(strip_cr "$TSOSS_ASSET")
 TEESIM_TAG=$(strip_cr "$TEESIM_TAG")
 TEESIM_ASSET=$(strip_cr "$TEESIM_ASSET")
+CMK_TAG=$(strip_cr "$CMK_TAG")
+CMK_ASSET=$(strip_cr "$CMK_ASSET")
+OMK_TAG=$(strip_cr "$OMK_TAG")
+OMK_ASSET=$(strip_cr "$OMK_ASSET")
 ENGINE_KIND=$(strip_cr "$ENGINE_KIND")
 BUILD_TAG=$(strip_cr "$BUILD_TAG")
 
 case "$ENGINE_KIND" in
-    tee|trickystoreoss|teesim) ;;
-    *) echo "Unknown --engine '$ENGINE_KIND' (use: tee | trickystoreoss | teesim)" >&2; exit 1 ;;
+    tee|trickystoreoss|teesim|cmk|omk) ;;
+    *) echo "Unknown --engine '$ENGINE_KIND' (use: tee | trickystoreoss | teesim | cmk | omk)" >&2; exit 1 ;;
 esac
 
 # The tag lands in module.prop and in the zip file name, so keep it to characters
@@ -176,12 +239,15 @@ die()    { red "ERROR: $*"; exit 1; }
 
 # ---------- Default engine: vendored patched TEESimulator-RS ----------
 # For the default 'tee' engine, prefer the locally vendored patched build
-# (upstream v6.0.1-307 + PRs #68 #63 #77 #73 #47; see vendor/README.md) over
+# (upstream v6.0.1-307 + PRs #68 #63 #77 #73 #47 #81 #46; see vendor/README.md) over
 # downloading the stock release, unless the user overrides with --tee-file or
 # selects another engine. `ls -t` keeps working when the zip is regenerated with
 # a newer version/commit-count.
 if [[ "$ENGINE_KIND" == "tee" && -z "$TEE_FILE" ]]; then
-    _vendor_tee=$(ls -t "$ROOT"/vendor/TEESimulator-RS-*-Release.zip 2>/dev/null | head -1)
+    # `|| true`: with no vendored zip `ls` fails, and under `set -euo pipefail`
+    # that ended the build right here with no message, instead of falling back
+    # to the pinned upstream download below.
+    _vendor_tee=$(ls -t "$ROOT"/vendor/TEESimulator-RS-*-Release.zip 2>/dev/null | head -1 || true)
     [[ -n "$_vendor_tee" && -f "$_vendor_tee" ]] && TEE_FILE="$_vendor_tee"
 fi
 
@@ -273,6 +339,8 @@ fi
 tee_zip=""
 tsoss_zip=""
 teesim_zip=""
+cmk_zip=""
+omk_zip=""
 
 case "$ENGINE_KIND" in
 tee)
@@ -318,6 +386,36 @@ teesim)
             || die "TEESimulator (JingMatrix) download failed"
     else
         green "    cached: $TEESIM_ASSET"
+    fi
+    ;;
+cmk)
+    [[ -f "$ATTEST_SRC/cmk.sh" ]] || die "missing attest/cmk.sh"
+    cmk_zip="$DL/$CMK_ASSET"
+    if [[ -n "$CMK_FILE" ]]; then
+        [[ -f "$CMK_FILE" ]] || die "--cmk-file not found: $CMK_FILE"
+        cmk_zip="$CMK_FILE"
+        green "    local CustomMyKeymint zip: $CMK_FILE"
+    elif [[ ! -f "$cmk_zip" ]]; then
+        bold "==> Downloading CustomMyKeymint $CMK_TAG"
+        $FETCH "$cmk_zip" "https://github.com/ITxiao6666/CustomMyKeymint/releases/download/$CMK_TAG/$CMK_ASSET" \
+            || die "CustomMyKeymint download failed"
+    else
+        green "    cached: $CMK_ASSET"
+    fi
+    ;;
+omk)
+    [[ -f "$ATTEST_SRC/omk.sh" ]] || die "missing attest/omk.sh"
+    omk_zip="$DL/$OMK_ASSET"
+    if [[ -n "$OMK_FILE" ]]; then
+        [[ -f "$OMK_FILE" ]] || die "--omk-file not found: $OMK_FILE"
+        omk_zip="$OMK_FILE"
+        green "    local OhMyKeymint zip: $OMK_FILE"
+    elif [[ ! -f "$omk_zip" ]]; then
+        bold "==> Downloading OhMyKeymint $OMK_TAG"
+        $FETCH "$omk_zip" "https://github.com/qwq233/OhMyKeymint/releases/download/$OMK_TAG/$OMK_ASSET" \
+            || die "OhMyKeymint download failed"
+    else
+        green "    cached: $OMK_ASSET"
     fi
     ;;
 esac
@@ -555,7 +653,9 @@ build_variant() {
   # when upstream ships the build we want only as an Actions artifact, not a
   # release (osm0sis PlayIntegrityFork past v18). It pins one run, so the local
   # build and the release workflow fetch the exact same zip without a token.
-  local PIF_CI_URL=""
+  local PIF_CI_URL="" PIF_CI_SHA256=""
+  # the id whose paths are rewritten to ours; one line's must not reach the next
+  local PIF_MODULE_ID=""
   # PIF_NONE=1 -> a PIF-less "Lite" line: TEESimulator/TSOSS attestation + the
   # keybox fetcher only, no PlayIntegrityFork/Fix zygisk. For setups where the
   # bundled PIF conflicts with GMS. build.conf sets PIF_NONE=1 and no PIF pins.
@@ -595,11 +695,25 @@ build_variant() {
       # A CI build pinned by a token-free nightly.link URL (see PIF_CI_URL above).
       # An explicit --pif / --pif-asset / --pif-file still wins over it.
       pif_zip="$DL/PIF-ci-$VARIANT.zip"
-      if [[ ! -f "$pif_zip" ]]; then
+      # The cache key has to be the URL, not the file name. The name carries only
+      # the variant, so bumping PIF_CI_URL to a newer run left the previous run's
+      # zip sitting in build/downloads and the build silently kept shipping the
+      # OLD CI build, reporting "cached" while the pin said something else. Keep
+      # the URL that produced the file beside it and re-download when it moves.
+      pif_url_stamp="$pif_zip.url"
+      if [[ ! -f "$pif_zip" ]] || [[ "$(cat "$pif_url_stamp" 2>/dev/null)" != "$PIF_CI_URL" ]]; then
+          [[ -f "$pif_zip" ]] && yellow "    CI pin changed, re-downloading PIF-ci-$VARIANT.zip"
           bold "==> Downloading $PIF_REPO CI build (nightly.link)"
+          rm -f "$pif_zip" "$pif_url_stamp"
           $FETCH "$pif_zip" "$PIF_CI_URL" || die "$PIF_REPO CI download failed: $PIF_CI_URL"
+          printf '%s' "$PIF_CI_URL" > "$pif_url_stamp"
       else
           green "    cached: PIF-ci-$VARIANT.zip"
+      fi
+      if [[ -n "$PIF_CI_SHA256" ]]; then
+          [[ -n "$SHA" ]] || die "no sha256 tool to check PIF-ci-$VARIANT.zip with"
+          [[ "$($SHA "$pif_zip" | awk '{print $1}' | tr -d '\\')" == "$PIF_CI_SHA256" ]] ||
+              { rm -f "$pif_zip" "$pif_url_stamp"; die "PIF-ci-$VARIANT.zip is not the build that was pinned (sha256)"; }
       fi
   elif [[ ! -f "$pif_zip" ]]; then
       bold "==> Downloading $PIF_REPO $PIF_TAG"
@@ -622,6 +736,24 @@ cp -a "$MODULE_SRC/." "$STAGE/"
 for _fb in "$PIF_FB_CACHE"/pif_fallback_*.prop; do
     [[ -f "$_fb" ]] && cp -f "$_fb" "$STAGE/"
 done
+
+# 1a00) Which upstream builds this zip carries, for the WebUI, the installer and the
+#       logs. Asked of the zips themselves: a vendored or CI build is not its tag.
+_zver() { # <zip> -> "v6.1.0-321", "v19 CI #686", "v4.0 (77-83f75fc)"
+    unzip -p "$1" module.prop 2>/dev/null | tr -d '\r' \
+        | sed -n 's/^version=//p' | head -1 | sed -e 's/([0-9]*)-/ /' -e 's/-release//'
+}
+local _pv="" _av=""
+[[ "$PIF_NONE" == "1" ]] || _pv=$(_zver "$pif_zip")
+case "$ENGINE_KIND" in
+    tee)            _av=$(_zver "$tee_zip") ;;
+    trickystoreoss) _av=$(_zver "$tsoss_zip") ;;
+    teesim)         _av=$(_zver "$teesim_zip") ;;
+    cmk)            _av=$(_zver "$cmk_zip") ;;
+    omk)            _av=$(_zver "$omk_zip") ;;
+esac
+printf 'pif=%s\nattest=%s\n' "$_pv" "$_av" > "$STAGE/engines.prop"
+green "    engines: $ENGINE_KIND $_av${_pv:+, ${PIF_REPO#*/} $_pv}"
 
 # 1a) Overlay this line's own files (engine.sh, description.txt, ...) on top.
 if [[ -d "$VDIR/ship" ]]; then
@@ -651,6 +783,21 @@ if [[ -f "$VDIR/module.prop.override" ]]; then
             && mv "$STAGE/module.prop.new" "$STAGE/module.prop"
     done < "$VDIR/module.prop.override"
     green "    applied module.prop overrides"
+fi
+
+# The description names the engine the zip carries.
+local _en=""
+case "$ENGINE_KIND" in
+    trickystoreoss) _en="TrickyStore-OSS" ;;
+    teesim)         _en="TEESimulator" ;;
+    cmk)            _en="CustomMyKeymint" ;;
+    omk)            _en="OhMyKeymint" ;;
+esac
+if [[ -n "$_en" ]]; then
+    for _df in module.prop description.txt; do
+        [[ -f "$STAGE/$_df" ]] || continue
+        sed -E "/^(author|id|name)=/!s/TEE-?Simulator-RS/$_en/g" "$STAGE/$_df" > "$STAGE/$_df.new" && mv "$STAGE/$_df.new" "$STAGE/$_df"
+    done
 fi
 
 # 1a3) Mark a non-release build, in the form the rest of the TrickyStore family
@@ -748,6 +895,122 @@ DAEMON
     fi
 
     [[ -f "$TSOSS_EXTRACT/keybox.xml" ]] && cp "$TSOSS_EXTRACT/keybox.xml" "$STAGE/keybox.xml"
+elif [[ "$ENGINE_KIND" == "cmk" ]]; then
+    # CustomMyKeymint (ITxiao6666): a Rust KeyMint service (libs/<abi>/keymint)
+    # plus a one-shot keystore2 injector (libs/<abi>/inject), each supervised by a
+    # small sh daemon. We stage upstream's payload under cmk/ KEEPING ITS OWN
+    # LAYOUT so those two daemon scripts run verbatim: both take MODDIR=${0%/*}
+    # and resolve their binary as $MODDIR/libs/<abi>/<name>, i.e. relative to
+    # cmk/. attest/cmk.sh starts them and bridges the config.
+    #
+    # Deliberately NOT lifted: its customize.sh / service.sh / post-fs-data.sh
+    # (ours win, and its service.sh is a whole competing prop-spoofing layer), its
+    # verify.sh + per-file .sha256 manifest (only its own installer reads them),
+    # its webroot (we ship our own WebUI), google_attestation_status.json (the
+    # keymint binary has that list compiled in and seeds the cache itself), and
+    # zygisk/<abi>.so + libomk_engineer.so, which is a second PIF spoofer
+    # and on a Fork/inject line it would spoof Build on top of our own engine.
+    CMK_EXTRACT="$BUILD/cmk_extracted"
+    rm -rf "$CMK_EXTRACT"
+    mkdir -p "$CMK_EXTRACT"
+    unzip -qq -o "$cmk_zip" -d "$CMK_EXTRACT"
+
+    mkdir -p "$STAGE/cmk"
+    for f in daemon daemon-injector; do
+        [[ -f "$CMK_EXTRACT/$f" ]] \
+            || die "CustomMyKeymint ZIP missing $f: upstream layout changed"
+        cp "$CMK_EXTRACT/$f" "$STAGE/cmk/$f"
+    done
+
+    # Per-ABI native payload. keymint is ~11 MB and inject ~4 MB PER ABI, and the
+    # release ships arm64-v8a ONLY (its own customize.sh knows x86_64 too, but no
+    # x86_64 binaries are built). cmk is 64-bit only and virtually every rooted
+    # device is arm64; a self-build can widen this with CMK_ABIS="arm64-v8a x86_64".
+    CMK_ABIS="${CMK_ABIS:-arm64-v8a}"
+    _cmk_abis=0
+    for abi in $CMK_ABIS; do
+        if [[ -d "$CMK_EXTRACT/libs/$abi" ]]; then
+            mkdir -p "$STAGE/cmk/libs/$abi"
+            cp "$CMK_EXTRACT/libs/$abi/keymint" "$STAGE/cmk/libs/$abi/"
+            cp "$CMK_EXTRACT/libs/$abi/inject"  "$STAGE/cmk/libs/$abi/"
+            _cmk_abis=$((_cmk_abis+1))
+        fi
+    done
+    [[ "$_cmk_abis" -gt 0 ]] || die "CustomMyKeymint ZIP has none of: $CMK_ABIS (upstream layout changed)"
+    [[ -f "$STAGE/cmk/libs/arm64-v8a/keymint" ]] \
+        || die "CustomMyKeymint ZIP missing libs/arm64-v8a/keymint: upstream layout changed"
+
+    # Merge its keystore sepolicy rules into ours (same as TrickyStoreOSS/teesim).
+    if [[ -f "$CMK_EXTRACT/sepolicy.rule" ]]; then
+        while IFS= read -r rule || [[ -n "$rule" ]]; do
+            [[ -z "$rule" ]] && continue
+            grep -qxF "$rule" "$STAGE/sepolicy.rule" 2>/dev/null || echo "$rule" >> "$STAGE/sepolicy.rule"
+        done < "$CMK_EXTRACT/sepolicy.rule"
+        green "    merged CustomMyKeymint sepolicy rules"
+    fi
+
+    # Its demo keybox goes to the zip ROOT, where customize.sh seeds it into
+    # /data/adb/tricky_store/keybox.xml for a user who has none yet. attest/cmk.sh
+    # copies that one managed keybox into CMK's own path on every notify.
+    [[ -f "$CMK_EXTRACT/keybox.xml" ]] && cp "$CMK_EXTRACT/keybox.xml" "$STAGE/keybox.xml"
+elif [[ "$ENGINE_KIND" == "omk" ]]; then
+    # OhMyKeymint (qwq233): the upstream the branch above forks. Same payload
+    # shape, so this stages it the same way, under omk/ keeping upstream's own
+    # layout (its daemons take MODDIR=${0%/*} and resolve
+    # $MODDIR/libs/<abi>/<name>). attest/omk.sh starts them and bridges the config.
+    #
+    # Its zip is a SUBSET of the fork's: no webroot, no zygisk/<abi>.so, no
+    # libomk_engineer.so and no google_attestation_status.json, so the "second PIF
+    # spoofer" problem the fork has simply does not arise here. What is still
+    # dropped on purpose: its customize.sh / service.sh / post-fs-data.sh (ours
+    # own the boot stages), its verify.sh + per-file .sha256 manifest (read only
+    # by its own installer) and its META-INF/ recovery stub.
+    OMK_EXTRACT="$BUILD/omk_extracted"
+    rm -rf "$OMK_EXTRACT"
+    mkdir -p "$OMK_EXTRACT"
+    unzip -qq -o "$omk_zip" -d "$OMK_EXTRACT"
+
+    mkdir -p "$STAGE/omk"
+    for f in daemon daemon-injector; do
+        [[ -f "$OMK_EXTRACT/$f" ]] \
+            || die "OhMyKeymint ZIP missing $f: upstream layout changed"
+        cp "$OMK_EXTRACT/$f" "$STAGE/omk/$f"
+    done
+
+    # Per-ABI native payload. keymint is ~7 MB and inject ~2 MB PER ABI. Upstream
+    # builds arm64-v8a ONLY (unlike the fork, its customize.sh does know x86_64,
+    # but the release carries no such binaries), and omk is 64-bit only anyway; a
+    # self-build can widen this with OMK_ABIS="arm64-v8a x86_64".
+    OMK_ABIS="${OMK_ABIS:-arm64-v8a}"
+    _omk_abis=0
+    for abi in $OMK_ABIS; do
+        if [[ -d "$OMK_EXTRACT/libs/$abi" ]]; then
+            mkdir -p "$STAGE/omk/libs/$abi"
+            cp "$OMK_EXTRACT/libs/$abi/keymint" "$STAGE/omk/libs/$abi/"
+            cp "$OMK_EXTRACT/libs/$abi/inject"  "$STAGE/omk/libs/$abi/"
+            _omk_abis=$((_omk_abis+1))
+        fi
+    done
+    [[ "$_omk_abis" -gt 0 ]] || die "OhMyKeymint ZIP has none of: $OMK_ABIS (upstream layout changed)"
+    [[ -f "$STAGE/omk/libs/arm64-v8a/keymint" ]] \
+        || die "OhMyKeymint ZIP missing libs/arm64-v8a/keymint: upstream layout changed"
+
+    # Merge its keystore sepolicy rules into ours (same as TrickyStoreOSS/teesim).
+    # Upstream's set is the base three keystore<->system_file rules plus crash_dump
+    # and two service_manager finds; the fork adds its SOTER / engineermode rules
+    # on top, so this merge is strictly smaller than the cmk one above.
+    if [[ -f "$OMK_EXTRACT/sepolicy.rule" ]]; then
+        while IFS= read -r rule || [[ -n "$rule" ]]; do
+            [[ -z "$rule" ]] && continue
+            grep -qxF "$rule" "$STAGE/sepolicy.rule" 2>/dev/null || echo "$rule" >> "$STAGE/sepolicy.rule"
+        done < "$OMK_EXTRACT/sepolicy.rule"
+        green "    merged OhMyKeymint sepolicy rules"
+    fi
+
+    # Demo keybox to the zip ROOT, same as every other engine: customize.sh seeds
+    # it into /data/adb/tricky_store/keybox.xml when the user has none, and
+    # attest/omk.sh copies that one managed keybox into OMK's own path on notify.
+    [[ -f "$OMK_EXTRACT/keybox.xml" ]] && cp "$OMK_EXTRACT/keybox.xml" "$STAGE/keybox.xml"
 else
     # TEESimulator (JingMatrix): the original TEESimulator. Ships its Kotlin
     # daemon dex + a native keymint/keystore interceptor per 64-bit ABI. We stage
@@ -844,8 +1107,18 @@ for abi in "${ASFETCH_ABIS[@]}"; do
     chmod 755 "$STAGE/bin/$abi/asfetch"
 done
 
-# 5) Rewrite hard-coded /data/adb/modules/playintegrityfix references in PIF scripts
+# 5) Rewrite hard-coded /data/adb/modules/<upstream id> references in PIF scripts
 #    to our module id (tricky_store). Done in-place on copies inside the stage.
+#
+#    The id is per line, from build.conf: Fork renamed itself from
+#    playintegrityfix to playintegrityfork after v19, while the inject line
+#    (KOWX712/PlayIntegrityFix) still uses playintegrityfix. Rewriting BOTH ids
+#    blindly is wrong now: the new Fork common_setup.sh carries
+#    `touch /data/adb/modules/playintegrityfix/remove`, meaning "remove that OTHER
+#    module if it is installed", and a blanket rewrite turned it into
+#    `touch /data/adb/modules/tricky_store/remove`, which marked AlwaysStrong
+#    itself for removal on every single boot. So rewrite only this payload's own
+#    id and leave the other one alone.
 bold "==> Patching PIF script paths -> /data/adb/modules/tricky_store"
 for f in $PIF_PATCH_PATHS; do
     f="$STAGE/$f"
@@ -856,7 +1129,7 @@ for f in $PIF_PATCH_PATHS; do
     else
         SED_I=(sed -i '')
     fi
-    "${SED_I[@]}" 's|/data/adb/modules/playintegrityfix|/data/adb/modules/tricky_store|g' "$f"
+    "${SED_I[@]}" "s|/data/adb/modules/${PIF_MODULE_ID:-playintegrityfix}|/data/adb/modules/tricky_store|g" "$f"
 done
 
 # Bound autopif4's wget calls so a hung IPv6 connect doesn't stall the whole
@@ -891,12 +1164,21 @@ fi
 #     prefix, padding the freed bytes with extra '/' (collapsed by the kernel)
 #     or NUL (truncates the C string at the right spot). The trailing filename
 #     ("/classes.dex", "/pif.json", …) is left untouched.
-#       "/data/adb/modules/playintegrityfix/" (35B) -> ".../tricky_store/////" (35B)
-#       "/data/adb/modules/playintegrityfix\0" (35B) -> ".../tricky_store\0\0\0\0\0" (35B)
+#       "/data/adb/modules/playintegrityfix/"  (35B) -> ".../tricky_store/////"  (35B)
+#       "/data/adb/modules/playintegrityfix\0"  (35B) -> ".../tricky_store\0\0\0\0\0"  (35B)
+#     playintegrityfork is one byte longer than playintegrityfix, so its padding
+#     is SIX bytes, not five. Both ids are patched: the Fork line ships the new
+#     one, the inject line still ships the old one, and the SO_UNTAMPER string
+#     below belongs to the inject line (the only one with PIF_ANTITAMPER=1), so
+#     its five-slash form stays correct.
+#       "/data/adb/modules/playintegrityfork/" (36B) -> ".../tricky_store//////" (36B)
+#       "/data/adb/modules/playintegrityfork\0" (36B) -> ".../tricky_store\0 x6"  (36B)
 bold "==> Binary-patching PIF zygisk path -> /data/adb/modules/tricky_store"
 if command -v perl >/dev/null 2>&1; then
     SO_PATCH() {
         perl -0777 -pi -e '
+            s{/data/adb/modules/playintegrityfork/}{/data/adb/modules/tricky_store//////}g;
+            s{/data/adb/modules/playintegrityfork\x00}{/data/adb/modules/tricky_store\x00\x00\x00\x00\x00\x00}g;
             s{/data/adb/modules/playintegrityfix/}{/data/adb/modules/tricky_store/////}g;
             s{/data/adb/modules/playintegrityfix\x00}{/data/adb/modules/tricky_store\x00\x00\x00\x00\x00}g;
         ' "$1"
@@ -907,6 +1189,8 @@ elif command -v python3 >/dev/null 2>&1; then
 import sys
 p=sys.argv[1]
 d=open(p,'rb').read()
+d=d.replace(b'/data/adb/modules/playintegrityfork/', b'/data/adb/modules/tricky_store//////')
+d=d.replace(b'/data/adb/modules/playintegrityfork\x00', b'/data/adb/modules/tricky_store\x00\x00\x00\x00\x00\x00')
 d=d.replace(b'/data/adb/modules/playintegrityfix/', b'/data/adb/modules/tricky_store/////')
 d=d.replace(b'/data/adb/modules/playintegrityfix\x00', b'/data/adb/modules/tricky_store\x00\x00\x00\x00\x00')
 open(p,'wb').write(d)
@@ -915,16 +1199,43 @@ PY
 else
     die "need perl or python3 to binary-patch the PIF zygisk libraries"
 fi
-# Some engines' zygisk verifies module.prop against a checksum baked into the
-# upstream release and drops its payload when it disagrees — which it always
-# does, since we ship our own module.prop. The check's early-out is
-# access(<moddir>/update)==0, so the access() path is repointed at zygisk/, a
-# directory that always exists beside the .so. Same length (6 bytes), so the
-# rewrite stays in place. Enabled per line via PIF_ANTITAMPER in build.conf.
+# The inject line's zygisk takes module.prop for its own. Two shapes of that,
+# both neutralised here, because a build may be rolled back to the older pin.
+#
+# Up to v4.9 it verified module.prop against a checksum baked into the upstream
+# release and dropped its payload when it disagreed, which it always does since
+# we ship our own module.prop. The check's early-out is access(<moddir>/update)==0,
+# so that path is repointed at zygisk/, a directory that always exists beside the
+# .so. Same length (6 bytes), so the rewrite stays in place.
+#
+# v4.10 replaced the check with a WRITER (module_prop.cpp): on every boot and on
+# every injection result it rewrites <moddir>/module.prop from its own compiled-in
+# id, name, version and description. Pointed at our module dir that renames
+# upstream's module.prop over AlwaysStrong's, so the root manager would show
+# "Play Integrity Fix [INJECT]" with id=playintegrityfix in the tricky_store
+# directory, and the integrity status prefix status_fetch.sh writes would be
+# overwritten on every app launch.
+#
+# The write goes through a temp file whose name is built with
+# snprintf(buf, n, "/.module.prop.%ld.%ld.tmp", pid, tid) and then appended to the
+# module dir, so blanking the format string's second byte leaves the C string as
+# just "/" and makes tmpPath the module DIRECTORY. open(dir, O_WRONLY|O_CREAT)
+# can only fail with EISDIR, so the write returns false and the rename never
+# happens: module.prop is left alone. Deterministic, unlike pointing the temp at
+# a path that merely does not exist yet, and it cannot be undone by a stray file.
+# Only the two leading bytes change, so a linker that tail-merged another string
+# into this one (".tmp") keeps its own bytes intact, and the length is unchanged.
+#
+# Failing that write costs nothing: syncInitialStatus()'s result is only echoed
+# back over the companion socket and the caller discards it, and every
+# modProp.update() call site ignores the return value.
+#
+# Enabled per line via PIF_ANTITAMPER in build.conf.
 SO_UNTAMPER() {
     if command -v perl >/dev/null 2>&1; then
         perl -0777 -pi -e \
-            's{/data/adb/modules/tricky_store/////update}{/data/adb/modules/tricky_store/////zygisk}g' "$1"
+            's{/data/adb/modules/tricky_store/////update}{/data/adb/modules/tricky_store/////zygisk}g;
+             s{/\.module\.prop\.\%ld\.\%ld\.tmp}{/\x00module.prop.\%ld.\%ld.tmp}g;' "$1"
     else
         python3 - "$1" <<'PY'
 import sys
@@ -932,6 +1243,8 @@ p = sys.argv[1]
 d = open(p, 'rb').read()
 d = d.replace(b'/data/adb/modules/tricky_store/////update',
               b'/data/adb/modules/tricky_store/////zygisk')
+d = d.replace(b'/.module.prop.%ld.%ld.tmp',
+              b'/\x00module.prop.%ld.%ld.tmp')
 open(p, 'wb').write(d)
 PY
     fi
@@ -953,10 +1266,20 @@ if [[ "$PIF_ANTITAMPER" == "1" ]]; then
     for so in "$STAGE/zygisk"/*.so; do
         [[ -f "$so" ]] || continue
         if grep -aqF '/data/adb/modules/tricky_store/////update' "$so"; then
-            die "$(basename "$so"): access() path still points at /update — the bypass did not apply."
+            die "$(basename "$so"): access() path still points at /update, the bypass did not apply."
         fi
-        grep -aqF '/data/adb/modules/tricky_store/////zygisk' "$so" \
-            || die "$(basename "$so"): no bypassed access() path found. Upstream changed the check — re-read verifyModule() and update SO_UNTAMPER before shipping, or the module reports itself tampered on device."
+        if grep -aqF '/.module.prop.%ld.%ld.tmp' "$so"; then
+            die "$(basename "$so"): module.prop writer temp path untouched, the bypass did not apply."
+        fi
+        # One of the two shapes has to be neutralised. An upstream that carries
+        # neither has changed this area again: read module_prop.cpp / the
+        # module.prop handling in zygisk.cpp and update SO_UNTAMPER before
+        # shipping, or the module hands its own module.prop to upstream.
+        _untampered=0
+        grep -aqF '/data/adb/modules/tricky_store/////zygisk' "$so" && _untampered=1
+        grep -aq  'module\.prop\.%ld\.%ld\.tmp' "$so" && _untampered=1
+        [[ "$_untampered" == "1" ]] \
+            || die "$(basename "$so"): neither module.prop bypass is present. Upstream changed how it claims module.prop: re-read module_prop.cpp and update SO_UNTAMPER before shipping."
         green "    $(basename "$so"): ok"
     done
 fi
@@ -981,8 +1304,8 @@ for so in "$STAGE/zygisk"/*.so; do
 done
 for f in $PIF_PATCH_PATHS; do
     [[ -f "$STAGE/$f" ]] || continue
-    if grep -qF 'modules/playintegrityfix' "$STAGE/$f"; then
-        die "$f still references modules/playintegrityfix after sed patch — upstream layout changed; fix the path patch in build.sh."
+    if grep -qF "modules/${PIF_MODULE_ID:-playintegrityfix}" "$STAGE/$f"; then
+        die "$f still references modules/${PIF_MODULE_ID:-playintegrityfix} after sed patch: upstream layout changed, fix the path patch in build.sh."
     fi
 done
 green "    ok — PIF reads only /data/adb/modules/tricky_store"
@@ -1013,6 +1336,8 @@ done
   local VERSION OUT_ZIP ATTEST_SUFFIX=""
   [[ "$ENGINE_KIND" == "trickystoreoss" ]] && ATTEST_SUFFIX="-TSOSS"
   [[ "$ENGINE_KIND" == "teesim" ]]         && ATTEST_SUFFIX="-TEESIM"
+  [[ "$ENGINE_KIND" == "cmk" ]]            && ATTEST_SUFFIX="-CMK"
+  [[ "$ENGINE_KIND" == "omk" ]]            && ATTEST_SUFFIX="-OMK"
   VERSION=$(grep '^version=' "$STAGE/module.prop" | cut -d= -f2)
   # `v1.0.4 (411-06f040e-nightly)` names the zip
   # AlwaysStrong-v1.0.4-411-06f040e-nightly.zip, the way upstream names theirs

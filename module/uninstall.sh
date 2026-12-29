@@ -10,9 +10,9 @@ for proc in TEESimulator supervisor daemon TrickyStoreOSS; do
         kill -9 "$pid" 2>/dev/null
     done
 done
-pkill -9 -f TEESimulator 2>/dev/null || true
-pkill -9 -f org.matrix.TEESimulator 2>/dev/null || true
-pkill -9 -f io.github.beakthoven.TrickyStoreOSS 2>/dev/null || true
+pkill -SIGKILL -f TEESimulator 2>/dev/null || true
+pkill -SIGKILL -f org.matrix.TEESimulator 2>/dev/null || true
+pkill -SIGKILL -f io.github.beakthoven.TrickyStoreOSS 2>/dev/null || true
 
 # Kill GMS + Vending so they reload without our hooks. Vending takes a full
 # force-stop (contained, clears its children). GMS takes am kill, not force-stop:
@@ -34,24 +34,41 @@ if command -v magisk >/dev/null 2>&1; then
     done
 fi
 
-# Restore any ProjectInfinity-X Settings.Secure spoof config that rom_spoof_block
-# cleared (one file per key under alwaysstrong/rom_secure_backup), so removing
-# AlwaysStrong frees the ROM's own PI spoofer again. Must run BEFORE the directory
-# is removed below. Best-effort: needs the Settings provider (device booted).
-BK_SECURE="$CONFIG_DIR/alwaysstrong/rom_secure_backup"
-if [ -d "$BK_SECURE" ] && command -v settings >/dev/null 2>&1; then
-    for f in "$BK_SECURE"/*; do
-        [ -f "$f" ] || continue
-        _k="$(basename "$f")"
-        _v="$(cat "$f")"
-        # "__ABSENT__" marks a key we forced OFF (spoof_pif_enabled) that the ROM
-        # had left unset: restore = delete it so the ROM's own default returns.
-        if [ "$_v" = "__ABSENT__" ]; then
-            settings delete secure "$_k" 2>/dev/null
-        else
-            settings put secure "$_k" "$_v" 2>/dev/null
-        fi
-    done
+# Give the ROM its own spoof engines back: the persist props rom_spoof_block.sh
+# forced, and the ProjectInfinity-X Settings.Secure config it cleared. The script
+# owns the one list of what it changed, so the revert lives there too. It must
+# run BEFORE the directory is removed below: the Settings.Secure backups are in
+# it, and the revert moves them out first when it has to finish after boot (a
+# root manager runs this script at early boot, before `settings` works).
+[ -f "$MODDIR/rom_spoof_block.sh" ] && MODPATH="$MODDIR" sh "$MODDIR/rom_spoof_block.sh" revert 2>/dev/null
+
+# Magisk's root message for the KsuWebUI app, if we had turned it off
+if [ -f "$MODDIR/as_store.sh" ]; then
+    ( . "$MODDIR/as_store.sh"; as_on hide_webui_notice && as_webui_notice 1 ) 2>/dev/null
+fi
+
+# The user's own keybox, put aside while the custom keybox is off, is in the directory
+# removed next, and this may be the only copy.
+_own="$CONFIG_DIR/alwaysstrong/custom_keybox.xml"
+if [ -s "$_own" ]; then
+    _to="$CONFIG_DIR/custom_keybox.xml"; _i=1
+    while [ -e "$_to" ] && ! cmp -s "$_own" "$_to"; do _to="$CONFIG_DIR/custom_keybox_$_i.xml"; _i=$((_i + 1)); done
+    mv -f "$_own" "$_to"
+fi
+
+# The recovery folders service.sh moved off /sdcard go back. This runs at early boot,
+# /sdcard comes with the first unlock.
+if ls -d /data/adb/.moved_folders/* /data/adb/.recovery_backup_* 2>/dev/null | grep -q .; then
+    {
+        _i=0; while [ ! -d /sdcard/Android ] && [ "$_i" -lt 720 ]; do sleep 5; _i=$((_i + 1)); done
+        for _rb in /data/adb/.moved_folders/* /data/adb/.recovery_backup_*; do
+            [ -d "$_rb" ] && [ -d /sdcard/Android ] || continue
+            _n=${_rb##*/}; _n=${_n#.recovery_backup_}; _to="/sdcard/$_n"; _i=1
+            while [ -e "$_to" ]; do _i=$((_i + 1)); _to="/sdcard/${_n}_$_i"; done
+            mv "$_rb" "$_to" 2>/dev/null
+        done
+        rmdir /data/adb/.moved_folders
+    } >/dev/null 2>&1 &
 fi
 
 # Our settings, state and logs (one directory since 1.0.5)
@@ -69,8 +86,9 @@ rm -f "$CONFIG_DIR/boot_hash.bin" "$CONFIG_DIR/boot_key.bin"
 rm -f /data/adb/teesim/config.json /data/adb/teesim/overrides.json \
       /data/adb/teesim/harvested.json 2>/dev/null
 
-# Global PIF prop we dropped for the TEE PatchLevelManager (sync_patch.sh)
-rm -f /data/adb/pif.prop
+# Global PIF prop we dropped for the TEE PatchLevelManager (sync_patch.sh). Next to a
+# standalone inject-s (Lite) it is that module's.
+[ "$(sh "$MODDIR/lite_pif_sync.sh" --detect 2>/dev/null)" = inject ] || rm -f /data/adb/pif.prop
 
 # A stale playintegrityfix folder from a very old shim-based AlwaysStrong build
 # can be cleaned up here — but this exact path is ALSO where a user's OWN
@@ -90,25 +108,5 @@ if [ -d "$PIF_MOD" ]; then
     fi
     [ "$keep_pif" = 0 ] && rm -rf "$PIF_MOD" 2>/dev/null
 fi
-
-# Restore ROM-level spoof engines that rom_spoof_block.sh disabled, so removing
-# AlwaysStrong frees the ROM's own PixelProps / pihooks / entryhooks again.
-# Only clear a prop if it STILL holds the exact "disabled" value we wrote — that
-# way we never clobber a value the ROM set for itself. Takes effect next boot.
-revert_spoof() {
-    [ "$(resetprop "$1" 2>/dev/null)" = "$2" ] && resetprop -p --delete "$1" 2>/dev/null
-}
-revert_spoof persist.sys.pihooks.disable.gms_props                 true
-revert_spoof persist.sys.pihooks.disable.gms_key_attestation_block true
-revert_spoof persist.sys.entryhooks_enabled                        false
-revert_spoof persist.sys.spoof.gms                                 false
-revert_spoof persist.sys.pixelprops.gms                            false
-revert_spoof persist.sys.pixelprops.gapps                          false
-revert_spoof persist.sys.pixelprops.google                         false
-revert_spoof persist.sys.pixelprops.pi                             false
-revert_spoof persist.sys.pp.gms                                    false
-revert_spoof persist.sys.pp.finsky                                 false
-revert_spoof persist.sys.pihooks.first_api_level                   ""
-revert_spoof persist.sys.pihooks.security_patch                    ""
 
 # Keep keybox.xml and security_patch.txt — user may want them for reinstall.

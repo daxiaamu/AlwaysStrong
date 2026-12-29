@@ -36,6 +36,8 @@ tee_simulator
 TEESimulator
 TEESimulator-RS
 teesim
+oh_my_keymint
+omk_control
 safetynet-fix
 Universal_SafetyNet_Fix
 MagiskHidePropsConf
@@ -45,6 +47,7 @@ TA_enhanced
 tsupport-advance
 Yurikey
 specter
+duck-toolbox
 '
 
 MODPATH="${MODPATH:-/data/adb/modules/tricky_store}"
@@ -60,6 +63,17 @@ LOG=${1:-/dev/null}
 SELF_BASENAME=$(basename "$MODPATH")
 removed=0
 
+# Our active attestation engine. The standalone OhMyKeymint / CustomMyKeymint
+# module (both ship under id `oh_my_keymint`) keeps its state in /data/adb/omk and
+# /data/misc/keystore/omk, and its uninstall.sh does `rm -rf` on BOTH. When THIS
+# build runs the bundled -CMK / -OMK engine it lives in those exact paths, so
+# running that uninstall would wipe our own config.toml, keybox and every app key.
+# On those two engines we therefore disable it but skip its uninstall.sh (the
+# disable/remove markers still neutralise it). Its WebUI add-on `omk_control` is a
+# conflict too, but its own uninstall only clears its folder and a few .new/.tmp
+# scratch files we never use, so that one is always safe to run.
+_att=$(sed -n 's/^ATTEST=//p' "$MODPATH/attest.sh" 2>/dev/null)
+
 for c in $CONFLICTS; do
     [ "$c" = "$SELF_BASENAME" ] && continue
     d="/data/adb/modules/$c"
@@ -69,8 +83,13 @@ for c in $CONFLICTS; do
     # picks whichever the root manager honors first.
     touch "$d/disable" "$d/remove" 2>/dev/null
     # Run upstream uninstall.sh if present — some modules use it to revert
-    # persist-prop changes that would otherwise survive removal.
-    [ -f "$d/uninstall.sh" ] && sh "$d/uninstall.sh" 2>/dev/null
+    # persist-prop changes that would otherwise survive removal. Skip it for the
+    # omk family while we share its data root (see note above).
+    _skip_uninstall=0
+    case "$c" in
+        oh_my_keymint) case "$_att" in cmk|omk) _skip_uninstall=1 ;; esac ;;
+    esac
+    [ "$_skip_uninstall" = 0 ] && [ -f "$d/uninstall.sh" ] && sh "$d/uninstall.sh" 2>/dev/null
     # Stale modules_update copies become next-boot installs if we leave them.
     [ -d "/data/adb/modules_update/$c" ] && rm -rf "/data/adb/modules_update/$c" 2>/dev/null
     removed=$((removed + 1))

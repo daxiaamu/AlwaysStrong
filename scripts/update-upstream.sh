@@ -137,8 +137,16 @@ if TEE_OUT=$(api_latest "Enginex0/TEESimulator-RS" "Release"); then
     TEE_TAG_CUR=$(read_kv "$BUILD_SH" TEE_TAG_DEFAULT)
     TEE_ASSET_CUR=$(read_kv "$BUILD_SH" TEE_ASSET_DEFAULT)
 
+    # While vendor/ holds a patched TEESimulator-RS build, build.sh ships that
+    # for the default engine and the pin only records the upstream tag it is
+    # based on. A newer upstream release then changes nothing in a build until
+    # the patch is rebased on it, so it must neither move the pin nor cut a
+    # release whose notes claim an engine update the zips do not contain.
+    TEE_VENDORED=$(ls -t "$ROOT"/vendor/TEESimulator-RS-*-Release.zip 2>/dev/null | head -1 || true)
     if [[ "$TEE_TAG_CUR" == "$TEE_TAG_NEW" && "$TEE_ASSET_CUR" == "$TEE_ASSET_NEW" ]]; then
         echo "    TEE            $TEE_TAG_CUR (up to date, $TEE_KIND)"
+    elif [[ -n "$TEE_VENDORED" ]]; then
+        echo "    TEE            upstream has $TEE_TAG_NEW; builds ship the vendored $(basename "$TEE_VENDORED") (based on $TEE_TAG_CUR). Rebase vendor/ to pick it up." >&2
     elif ! not_a_downgrade "$TEE_TAG_CUR" "$TEE_TAG_NEW"; then
         echo "    TEE            refusing downgrade $TEE_TAG_CUR  ->  $TEE_TAG_NEW (kept)" >&2
     else
@@ -211,6 +219,68 @@ else
     echo "    TEESIM         lookup failed — keeping current pin (non-trigger, not fatal)" >&2
 fi
 
+# ---- CustomMyKeymint (ITxiao6666): the -CMK keystore engine ----
+# Same non-trigger treatment as TSOSS/TEESIM: an optional engine that never
+# appears in a release, so a bump here must not open a release PR and a lookup
+# miss must not abort the run. Upstream tags every CI build as a stable release
+# (v1.4.6-<n>-<sha>), so the newest release really is the newest build.
+# Its asset is CustomMyKeymint-<ver>-release.zip, hence the plain "release"
+# filter; OhMyKeymint below needs a different one for the same job.
+if CMK_OUT=$(api_latest "ITxiao6666/CustomMyKeymint" "release"); then
+    CMK_TAG_NEW=$(sed -n 1p <<<"$CMK_OUT")
+    CMK_ASSET_NEW=$(sed -n 2p <<<"$CMK_OUT")
+    CMK_KIND=$(sed -n 3p <<<"$CMK_OUT")
+    CMK_TAG_CUR=$(read_kv "$BUILD_SH" CMK_TAG_DEFAULT)
+    CMK_ASSET_CUR=$(read_kv "$BUILD_SH" CMK_ASSET_DEFAULT)
+    if [[ "$CMK_TAG_CUR" == "$CMK_TAG_NEW" && "$CMK_ASSET_CUR" == "$CMK_ASSET_NEW" ]]; then
+        echo "    CMK            $CMK_TAG_CUR (up to date, $CMK_KIND)"
+    elif ! not_a_downgrade "$CMK_TAG_CUR" "$CMK_TAG_NEW"; then
+        echo "    CMK            refusing downgrade $CMK_TAG_CUR  ->  $CMK_TAG_NEW (kept)" >&2
+    else
+        echo "    CMK            $CMK_TAG_CUR  ->  $CMK_TAG_NEW   ($CMK_ASSET_NEW, $CMK_KIND)"
+        CHANGED=1                          # CustomMyKeymint is NOT a release trigger
+        if [[ $APPLY -eq 1 ]]; then
+            patch_kv "$BUILD_SH" CMK_TAG_DEFAULT   "$CMK_TAG_NEW"
+            patch_kv "$BUILD_SH" CMK_ASSET_DEFAULT "$CMK_ASSET_NEW"
+            note "Updated CustomMyKeymint to $CMK_TAG_NEW."
+        fi
+    fi
+else
+    echo "    CMK            lookup failed, keeping current pin (non-trigger, not fatal)" >&2
+fi
+
+# ---- OhMyKeymint (qwq233): the -OMK keystore engine ----
+# The ORIGINAL that CustomMyKeymint forks, tracked as its own non-trigger engine.
+# Its pin is NEVER compared against the fork's: both count their own commits, so
+# the fork's 1.4.6 is not "newer" than upstream's 1.3.0 and a cross-check would
+# read as a permanent downgrade. not_a_downgrade only ever sees OMK vs OMK.
+# Every release carries two assets, OhMyKeymint-release-<abi>-<ver>.zip and
+# OhMyKeymint-debug-<abi>-<ver>.zip. The filter is "-release-" and not "release"
+# so it can never land on the debug build, which is 2.3x the size and logs
+# verbosely.
+if OMK_OUT=$(api_latest "qwq233/OhMyKeymint" "-release-"); then
+    OMK_TAG_NEW=$(sed -n 1p <<<"$OMK_OUT")
+    OMK_ASSET_NEW=$(sed -n 2p <<<"$OMK_OUT")
+    OMK_KIND=$(sed -n 3p <<<"$OMK_OUT")
+    OMK_TAG_CUR=$(read_kv "$BUILD_SH" OMK_TAG_DEFAULT)
+    OMK_ASSET_CUR=$(read_kv "$BUILD_SH" OMK_ASSET_DEFAULT)
+    if [[ "$OMK_TAG_CUR" == "$OMK_TAG_NEW" && "$OMK_ASSET_CUR" == "$OMK_ASSET_NEW" ]]; then
+        echo "    OMK            $OMK_TAG_CUR (up to date, $OMK_KIND)"
+    elif ! not_a_downgrade "$OMK_TAG_CUR" "$OMK_TAG_NEW"; then
+        echo "    OMK            refusing downgrade $OMK_TAG_CUR  ->  $OMK_TAG_NEW (kept)" >&2
+    else
+        echo "    OMK            $OMK_TAG_CUR  ->  $OMK_TAG_NEW   ($OMK_ASSET_NEW, $OMK_KIND)"
+        CHANGED=1                          # OhMyKeymint is NOT a release trigger
+        if [[ $APPLY -eq 1 ]]; then
+            patch_kv "$BUILD_SH" OMK_TAG_DEFAULT   "$OMK_TAG_NEW"
+            patch_kv "$BUILD_SH" OMK_ASSET_DEFAULT "$OMK_ASSET_NEW"
+            note "Updated OhMyKeymint to $OMK_TAG_NEW."
+        fi
+    fi
+else
+    echo "    OMK            lookup failed, keeping current pin (non-trigger, not fatal)" >&2
+fi
+
 # ------------------------------------ each release line's own PIF engine ----
 # Compare the TAG only. Repos like KOWX712/PlayIntegrityFix re-cut assets within
 # one tag (…-1-inject-s.zip), and chasing the asset name would open a PR on
@@ -223,6 +293,12 @@ for conf in "$VARIANT_SRC"/*/build.conf; do
     repo=$(read_kv "$conf" PIF_REPO)
     tag_cur=$(read_kv "$conf" PIF_TAG)
     filter=$(read_kv "$conf" PIF_ASSET_FILTER)
+    # A line can ship a CI artifact instead of the tagged release, pinned by a
+    # token-free URL in PIF_CI_URL, which WINS the download. The tag pin is then
+    # only the fallback for when that URL expires. Saying "up to date" against the
+    # tag would be a lie there, so report what is actually shipped and, once the
+    # tag catches up or passes the CI build, say that the CI pin should go.
+    ci_url=$(read_kv "$conf" PIF_CI_URL)
     [[ -n "$repo" && -n "$tag_cur" ]] || { echo "    $line: build.conf incomplete" >&2; FAILED=1; continue; }
 
     if ! out=$(api_latest "$repo" "$filter"); then
@@ -234,7 +310,12 @@ for conf in "$VARIANT_SRC"/*/build.conf; do
     asset_new=$(sed -n 2p <<<"$out")
     kind=$(sed -n 3p <<<"$out")
 
-    if [[ "$tag_cur" == "$tag_new" ]]; then
+    if [[ -n "$ci_url" ]]; then
+        printf '    %-14s ships a CI artifact, not %s: PIF_CI_URL wins the download\n' "$line" "$tag_cur"
+        if [[ "$tag_cur" != "$tag_new" ]] && not_a_downgrade "$tag_cur" "$tag_new"; then
+            printf '    %-14s upstream tagged %s; clear PIF_CI_URL in %s to ship it\n' "$line" "$tag_new" "$conf" >&2
+        fi
+    elif [[ "$tag_cur" == "$tag_new" ]]; then
         printf '    %-14s %s (up to date, %s, %s)\n' "$line" "$tag_cur" "$repo" "$kind"
     elif ! not_a_downgrade "$tag_cur" "$tag_new"; then
         printf '    %-14s refusing downgrade %s  ->  %s (kept)\n' "$line" "$tag_cur" "$tag_new" >&2

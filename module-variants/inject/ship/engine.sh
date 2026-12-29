@@ -92,16 +92,20 @@ engine_install_pif() {
 }
 
 # engine_autopif — upstream's own fetcher; the fallback when our native crawl
-# fails. It writes $MODPATH/pif.prop itself and does not report failure through
-# its exit code, so check the file it left behind. 0 on success.
+# fails. It writes /data/adb/pif.prop and does not report failure through its exit
+# code, so start without one and see whether it left a new one. 0 on success.
 engine_autopif() {
     [ -f "$MODPATH/autopif.sh" ] || return 1
+    _gp=/data/adb/pif.prop
+    mv -f "$_gp" "$_gp.old" 2>/dev/null
     sh "$MODPATH/autopif.sh"
-    grep -q 'FINGERPRINT=google/' "$MODPATH/pif.prop" 2>/dev/null || return 1
-    mkdir -p "$CONFIG_DIR"
-    cp -f "$MODPATH/pif.prop" "$CONFIG_DIR/pif.prop" 2>/dev/null
-    engine_enforce_spoof
-    return 0
+    if grep -q '^FINGERPRINT=google/' "$_gp" 2>/dev/null; then
+        rm -f "$_gp.old"
+        engine_install_pif "$_gp"
+        return
+    fi
+    mv -f "$_gp.old" "$_gp" 2>/dev/null
+    return 1
 }
 
 # Resolve the native asfetch binary for this device's ABI (empty if there is

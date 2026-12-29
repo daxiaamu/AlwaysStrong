@@ -10,9 +10,11 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0-orange)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-keyboxstrong-26A5E4?logo=telegram&logoColor=white)](https://t.me/keyboxstrong)
 
-<img src="screenshots/webui.jpg" width="30%" alt="WebUI"> &nbsp; <img src="screenshots/advanced.jpg" width="30%" alt="Advanced"> &nbsp; <img src="screenshots/languages.jpg" width="30%" alt="Translated into 15 languages">
+<img src="screenshots/webui.jpg" width="30%" alt="WebUI"> &nbsp; <img src="screenshots/keys.jpg" width="30%" alt="Evoker keys"> &nbsp; <img src="screenshots/custom.jpg" width="30%" alt="Custom keybox">
+<br><br>
+<img src="screenshots/troubleshoot.jpg" width="30%" alt="Troubleshoot"> &nbsp; <img src="screenshots/advanced.jpg" width="30%" alt="Advanced"> &nbsp; <img src="screenshots/languages.jpg" width="30%" alt="Translated into 15 languages">
 
-<sub>Built-in WebUI on KernelSU / APatch: hourly auto-update toggles, an Advanced tab, translated into 15 languages.</sub>
+<sub>Built-in WebUI: automatic refresh, Evoker keys, a Troubleshoot tab and an Advanced tab, translated into 15 languages.</sub>
 
 </div>
 
@@ -22,9 +24,9 @@ One-flash `STRONG` Play Integrity for Magisk / KernelSU / APatch. It bundles [TE
 
 To use this module you need one of the following (latest versions), with a Zygisk implementation installed:
 
-- [Magisk](https://github.com/topjohnwu/Magisk) with Zygisk enabled — a standalone [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) / [ReZygisk](https://github.com/PerformanC/ReZygisk) / [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) is recommended over Magisk's built-in Zygisk, which is more easily detected
-- [KernelSU](https://github.com/tiann/KernelSU) or [SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) with [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) or [ReZygisk](https://github.com/PerformanC/ReZygisk) or [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) module installed
-- [APatch](https://github.com/bmax121/APatch) with [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) or [ReZygisk](https://github.com/PerformanC/ReZygisk) or [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) module installed
+- [Magisk](https://github.com/topjohnwu/Magisk) with one of [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) / [ReZygisk](https://github.com/PerformanC/ReZygisk) / [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) / [NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) (recommended, turn the built-in Zygisk off), or with its built-in Zygisk enabled
+- [KernelSU](https://github.com/tiann/KernelSU) or [SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) with one of [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) / [ReZygisk](https://github.com/PerformanC/ReZygisk) / [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) / [NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) installed
+- [APatch](https://github.com/bmax121/APatch) with one of [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) / [ReZygisk](https://github.com/PerformanC/ReZygisk) / [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) / [NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) installed
 
 Android 10+ (SDK 29) is required. 
 
@@ -44,7 +46,7 @@ If AlwaysStrong is useful to you, you can tip at [coindrop.to/evokerrr](https://
 
 ## Installation
 
-1. Install a Zygisk implementation (Zygisk Next / ReZygisk / NeoZygisk).
+1. Install a Zygisk implementation (Zygisk Next or any Zygisk fork, only one). On Magisk, also turn the built-in one off: Magisk app > gear at the top right > Zygisk.
 2. Download the latest ZIP from [Releases](https://gitlab.com/Evokerr/AlwaysStrong/-/releases).
 3. Flash it in your root manager and reboot.
 4. Open the module and tap **Action**.
@@ -71,7 +73,7 @@ Every release ships three zips. They differ only in how the Pixel fingerprint is
 <details>
 <summary><b>Optional keystore engines: TrickyStoreOSS (<code>-TSOSS</code>) and TEESimulator by JingMatrix (<code>-TEESIM</code>)</b></summary>
 
-The keystore half can also run on the open-source [TrickyStoreOSS](https://github.com/beakthoven/TrickyStoreOSS) or on the original [TEESimulator by JingMatrix](https://github.com/JingMatrix/TEESimulator), for any of the three lines above (`-TSOSS`, `-inject-TSOSS`, `-nopif-TSOSS`, `-TEESIM`, `-inject-TEESIM`, `-nopif-TEESIM`). These are **nightly-only, never in a release**: download the latest nightly of each one straight from the [nightly.link table in ADVANCED.md](docs/ADVANCED.md#optional-keystore-engines--tsoss--teesim) (one artifact per variant), or build them yourself with `./build.sh --engine trickystoreoss` / `--engine teesim`. They don't auto-update, and `-TEESIM` is 64-bit only.
+**On Android 13 or newer with an arm64 phone we strongly recommend the CMK or OMK build** ([CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint) / [OhMyKeymint](https://github.com/qwq233/OhMyKeymint)). The keystore half can also run on the open-source [TrickyStoreOSS](https://github.com/beakthoven/TrickyStoreOSS) or on the original [TEESimulator by JingMatrix](https://github.com/JingMatrix/TEESimulator), for any of the three lines above (`-TSOSS`, `-inject-TSOSS`, `-nopif-TSOSS`, `-TEESIM`, `-inject-TEESIM`, `-nopif-TEESIM`, and the same with `-CMK` and `-OMK`). These are **nightly-only, never in a release**: download the latest nightly of each one straight from the [download table in ADVANCED.md](docs/ADVANCED.md#cmk-omk-and-the-other-keystore-engines) (one artifact per variant), or build them yourself with `./build.sh --engine trickystoreoss` / `--engine teesim`. They don't auto-update, and `-TEESIM`, `-CMK` and `-OMK` are 64-bit only.
 
 Details, caveats (in particular Lite + `-TEESIM`) and how to build them: **[docs/ADVANCED.md](docs/ADVANCED.md)**.
 
@@ -132,6 +134,8 @@ Everything lives at `/data/adb/tricky_store/` and is reloaded automatically when
 ```
 
 `build.sh` downloads the pinned upstream release ZIPs, overlays the glue scripts in `module/`, and produces the installable ZIPs (on Windows run it from WSL or Git Bash). Engines, repo layout, native binaries and the upstream auto-release: **[docs/ADVANCED.md](docs/ADVANCED.md)**.
+
+The TSOSS startup guard has a mock-only regression check: `sh scripts/test-trickystoreoss.sh`. It models BusyBox accepting an empty PID and never executes the native daemon.
 
 ## Reproducible builds
 

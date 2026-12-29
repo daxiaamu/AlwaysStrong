@@ -10,10 +10,11 @@ name: Release
 #   AlwaysStrong-<ver>-inject.zip    PlayIntegrityFix   + TEESimulator-RS
 #   AlwaysStrong-<ver>-nopif.zip     PIF-less / Lite    + TEESimulator-RS
 #
-# The alternative keystore engines - TrickyStoreOSS (-TSOSS) and TEESimulator /
-# JingMatrix (-TEESIM) - are never released. They stay buildable
-# (`build.sh --engine trickystoreoss|teesim`) and the nightly workflow produces
-# them as artifacts; that is where they live.
+# The alternative keystore engines - TrickyStoreOSS (-TSOSS), TEESimulator /
+# JingMatrix (-TEESIM), CustomMyKeymint (-CMK) and OhMyKeymint (-OMK) - are never
+# released. They stay buildable
+# (`build.sh --engine trickystoreoss|teesim|cmk|omk`) and the nightly workflow
+# produces them as artifacts; that is where they live.
 
 on:
   push:

@@ -12,9 +12,11 @@
 // used if no IPv4 address connects within a short grace window, because on some
 // carriers the IPv6 handshake completes (a middlebox answers the SYN) but no data
 // ever flows. If the request then dies on the chosen socket, it is retried once
-// over the other address family; main() also retries once on the opposite scheme
-// (https <-> http) for transport failures. A process-wide deadline ends the run
-// no matter what, so a shell caller can never wait on this forever.
+// over the other address family; main() also retries an http:// URL once over
+// https for transport failures (never https over http: that would be a silent
+// downgrade). A body that stops short of its declared length is a failure, not a
+// short success. A process-wide deadline ends the run no matter what, so a shell
+// caller can never wait on this forever.
 //
 // Usage:  asfetch URL [-o|-O FILE] [-A USER_AGENT] [-H "Key: Value"]... [-T SECONDS]
 //   no -o  -> body is written to stdout
@@ -30,6 +32,7 @@ use std::time::{Duration, Instant};
 
 mod autopif;
 mod enforce;
+mod keybox;
 
 struct Url {
     https: bool,
@@ -227,7 +230,7 @@ fn build_request(url: &Url, ua: &str, headers: &[(String, String)]) -> Vec<u8> {
     req.into_bytes()
 }
 
-// Split raw response into (status_code, lowercased-header-block, body).
+// Split raw response into (status_code, header block, body).
 fn split_response(raw: &[u8]) -> Option<(u16, String, Vec<u8>)> {
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..sep]);
@@ -235,14 +238,15 @@ fn split_response(raw: &[u8]) -> Option<(u16, String, Vec<u8>)> {
     let mut lines = head.split("\r\n");
     let status_line = lines.next()?;
     let code: u16 = status_line.split_whitespace().nth(1)?.parse().ok()?;
-    let headers = head.to_ascii_lowercase();
+    let headers = head.to_string();
     Some((code, headers, body))
 }
 
-fn header_value(headers_lower: &str, name: &str) -> Option<String> {
-    for line in headers_lower.split("\r\n") {
+// Names compare without case. The value is kept as sent: a Location is case-sensitive.
+fn header_value(headers: &str, name: &str) -> Option<String> {
+    for line in headers.split("\r\n") {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim() == name {
+            if k.trim().eq_ignore_ascii_case(name) {
                 return Some(v.trim().to_string());
             }
         }
@@ -250,8 +254,10 @@ fn header_value(headers_lower: &str, name: &str) -> Option<String> {
     None
 }
 
-// De-chunk a Transfer-Encoding: chunked body.
-fn dechunk(body: &[u8]) -> Vec<u8> {
+// De-chunk a Transfer-Encoding: chunked body. The bool says whether the
+// terminating zero-size chunk arrived: without it the stream was cut short and
+// what was decoded is only the first part of the body.
+fn dechunk(body: &[u8]) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut i = 0;
     while i < body.len() {
@@ -261,10 +267,13 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
         };
         let size_str = String::from_utf8_lossy(&body[i..line_end]);
         let size_hex = size_str.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_hex, 16).unwrap_or(0);
+        let size = match usize::from_str_radix(size_hex, 16) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
         i = line_end + 2;
         if size == 0 {
-            break;
+            return (out, true);
         }
         if i + size > body.len() {
             out.extend_from_slice(&body[i..]);
@@ -273,12 +282,16 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&body[i..i + size]);
         i += size + 2; // skip data + trailing CRLF
     }
-    out
+    (out, false)
 }
 
 // Resolve a redirect Location against the current URL.
 fn redirect_target(cur: &Url, loc: &str) -> Option<String> {
     if loc.starts_with("http://") || loc.starts_with("https://") {
+        // https stays https, or whoever is on the path gets to answer the next hop
+        if cur.https && loc.starts_with("http://") {
+            return None;
+        }
         Some(loc.to_string())
     } else if let Some(rest) = loc.strip_prefix('/') {
         let scheme = if cur.https { "https" } else { "http" };
@@ -288,17 +301,15 @@ fn redirect_target(cur: &Url, loc: &str) -> Option<String> {
     }
 }
 
-// Swap a URL's scheme (https <-> http) for the one-shot retry in main(): some
-// networks/devices break one scheme (TLS MITM, a blocked :443, an http-only
-// captive relay) while the other works. Returns None for a scheme-less URL.
-fn swap_scheme(u: &str) -> Option<String> {
-    if let Some(rest) = u.strip_prefix("https://") {
-        Some(format!("http://{rest}"))
-    } else if let Some(rest) = u.strip_prefix("http://") {
-        Some(format!("https://{rest}"))
-    } else {
-        None
-    }
+// The https form of an http:// URL, for the one-shot retry in main(): some
+// networks break plain http (a rewriting proxy, a blocked :80) while https to the
+// same host works. Deliberately one-way. The reverse (retrying an https:// URL
+// over http) used to be done too, and it meant anyone on the path who could make
+// the TLS handshake fail got the request repeated in plaintext and could answer
+// it: for every caller that had asked for https, including the download of an
+// APK that is then installed. Returns None for anything that is not http://.
+fn upgrade_scheme(u: &str) -> Option<String> {
+    u.strip_prefix("http://").map(|rest| format!("https://{rest}"))
 }
 
 // ---- No-progress watchdog -------------------------------------------------
@@ -361,7 +372,7 @@ impl Fail {
 }
 
 // One HTTP exchange over the given candidate addresses: connect, send, read to
-// EOF. Ok carries (status, lowercased headers, body).
+// EOF. Ok carries (status, headers, body).
 fn transact(
     url: &Url,
     addrs: &[SocketAddr],
@@ -394,14 +405,42 @@ fn transact(
         read_all(&mut s)
     };
 
-    let (code, headers_lower, body) = split_response(&raw).ok_or_else(|| {
+    let (code, headers, body) = split_response(&raw).ok_or_else(|| {
         transport(if raw.is_empty() {
             "no response (socket connected but no data arrived)".to_string()
         } else {
             "malformed HTTP response".to_string()
         })
     })?;
-    Ok((code, headers_lower, body))
+
+    // read_all returns whatever arrived when a read times out or the connection
+    // drops, so a transfer that stalls halfway used to come back as a 2xx with
+    // half a body and the caller wrote that half to disk as a good download.
+    // When the response says how long it is, hold it to that. (A body delimited
+    // only by the connection closing cannot be checked and is taken as is.)
+    if (200..300).contains(&code) {
+        let chunked = header_value(&headers, "transfer-encoding")
+            .map(|v| v.to_ascii_lowercase().contains("chunked"))
+            .unwrap_or(false);
+        if chunked {
+            if !dechunk(&body).1 {
+                return Err(transport(format!(
+                    "incomplete response (chunked body cut off after {} bytes)",
+                    body.len()
+                )));
+            }
+        } else if let Some(want) =
+            header_value(&headers, "content-length").and_then(|v| v.parse::<usize>().ok())
+        {
+            if body.len() < want {
+                return Err(transport(format!(
+                    "incomplete response ({} of {want} bytes)",
+                    body.len()
+                )));
+            }
+        }
+    }
+    Ok((code, headers, body))
 }
 
 fn fetch(
@@ -428,7 +467,7 @@ fn fetch_inner(
             return Err(Fail::Connect(format!("{}: could not resolve", url.host)));
         }
 
-        let (code, headers_lower, body) = match transact(&url, &addrs, ua, headers, timeout) {
+        let (code, headers, body) = match transact(&url, &addrs, ua, headers, timeout) {
             Ok(r) => r,
             Err(Fail::Transport { used_v4, msg }) => {
                 // The socket that won the race connected but the request died on
@@ -452,7 +491,7 @@ fn fetch_inner(
         };
 
         if (300..400).contains(&code) {
-            if let Some(loc) = header_value(&headers_lower, "location") {
+            if let Some(loc) = header_value(&headers, "location") {
                 if let Some(next) = redirect_target(&url, &loc) {
                     current = next;
                     progress();
@@ -465,10 +504,10 @@ fn fetch_inner(
             return Err(Fail::Http(format!("HTTP {code}")));
         }
 
-        let is_chunked = header_value(&headers_lower, "transfer-encoding")
-            .map(|v| v.contains("chunked"))
+        let is_chunked = header_value(&headers, "transfer-encoding")
+            .map(|v| v.to_ascii_lowercase().contains("chunked"))
             .unwrap_or(false);
-        return Ok(if is_chunked { dechunk(&body) } else { body });
+        return Ok(if is_chunked { dechunk(&body).0 } else { body });
     }
     Err(Fail::Http("too many redirects".to_string()))
 }
@@ -509,6 +548,14 @@ fn main() {
     // Local file rewrite only — no network, so no watchdog (it can't stall).
     if args.len() >= 2 && args[1] == "enforce-spoof" {
         exit(enforce::run(&args[2..]));
+    }
+
+    // Local keybox parse only: no network, no watchdog.
+    if args.len() >= 2 && args[1] == "rkp-brand" {
+        exit(keybox::run_brand(&args[2..]));
+    }
+    if args.len() >= 2 && args[1] == "rkp-vbstate" {
+        exit(keybox::run_vbstate(&args[2..]));
     }
 
     if args.len() >= 3 && args[1] == "--diag" {
@@ -582,13 +629,13 @@ fn main() {
             exit(1);
         }
         Err(e1) => {
-            // Transport-level failure: retry once on the other scheme, with a
-            // short budget so the retry can never double the caller's wait. A
-            // device that can reach the mirror over http but not https (or
-            // vice-versa) still gets the keybox.
+            // Transport-level failure on an http:// URL: retry once over https,
+            // with a short budget so the retry can never double the caller's
+            // wait. A device that cannot reach the mirror over plain http still
+            // gets the keybox. An https:// URL is never retried over http.
             let e1 = e1.msg();
             let retry_t = Duration::from_secs(std::cmp::min(timeout, 10));
-            match swap_scheme(&url) {
+            match upgrade_scheme(&url) {
                 Some(alt) => match fetch(&alt, &ua, &headers, retry_t) {
                     Ok(b) => b,
                     Err(e2) => {
@@ -616,4 +663,41 @@ fn main() {
         }
     }
     exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheme_retry_only_upgrades() {
+        assert_eq!(upgrade_scheme("http://h/p").as_deref(), Some("https://h/p"));
+        assert_eq!(upgrade_scheme("https://h/p"), None);
+        assert_eq!(upgrade_scheme("h/p"), None);
+    }
+
+    #[test]
+    fn dechunk_complete_body() {
+        let (b, done) = dechunk(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n");
+        assert_eq!(b, b"Wikipedia");
+        assert!(done);
+    }
+
+    #[test]
+    fn dechunk_reports_a_cut_off_body() {
+        // cut inside a chunk
+        let (b, done) = dechunk(b"4\r\nWiki\r\n5\r\npe");
+        assert_eq!(b, b"Wikipe");
+        assert!(!done);
+        // every chunk whole, only the terminating one missing
+        assert!(!dechunk(b"4\r\nWiki\r\n").1);
+        assert!(!dechunk(b"").1);
+    }
+
+    #[test]
+    fn dechunk_accepts_chunk_extensions() {
+        let (b, done) = dechunk(b"3;name=v\r\nabc\r\n0\r\n\r\n");
+        assert_eq!(b, b"abc");
+        assert!(done);
+    }
 }

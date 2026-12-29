@@ -4,12 +4,13 @@ name: Nightly
 # Runs when a push actually changes what goes INTO a zip, so the artifacts are
 # the bleeding-edge snapshot of main between releases. Releases only
 # ship the three TEESimulator-RS zips; this is also where the OPTIONAL keystore
-# engines (TrickyStoreOSS -TSOSS, TEESimulator/JingMatrix -TEESIM) are built for
-# anyone who wants to try them without building locally.
+# engines (TrickyStoreOSS -TSOSS, TEESimulator/JingMatrix -TEESIM,
+# CustomMyKeymint -CMK, OhMyKeymint -OMK) are built for anyone who wants to try
+# them without building locally.
 #
 # Every variant is its own artifact with a STABLE (version-less) name, so the
 # latest build of any line has a permanent direct link via nightly.link:
-#   https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main            (all nine)
+#   https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main            (all fifteen)
 #   https://nightly.link/evoker0/AlwaysStrong/workflows/nightly/main/AlwaysStrong-TSOSS.zip
 # The artifact IS the flashable module zip (contents are uploaded unpacked).
 # or from the run's "Artifacts" section (Actions tab), or:
@@ -99,6 +100,12 @@ jobs:
 
       - name: Build the optional TEESimulator (JingMatrix) lines (-TEESIM)
         run: bash build.sh --engine teesim --build-tag "$AS_BUILD_TAG"
+
+      - name: Build the optional CustomMyKeymint lines (-CMK)
+        run: bash build.sh --engine cmk --build-tag "$AS_BUILD_TAG"
+
+      - name: Build the optional OhMyKeymint lines (-OMK)
+        run: bash build.sh --engine omk --build-tag "$AS_BUILD_TAG"
 
       - name: List what was built
         run: ls -la out/
@@ -202,6 +209,60 @@ jobs:
         with:
           name: AlwaysStrong-nopif-TEESIM
           path: artifacts/nopif-TEESIM
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload AlwaysStrong-CMK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlwaysStrong-CMK
+          path: artifacts/CMK
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload AlwaysStrong-inject-CMK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlwaysStrong-inject-CMK
+          path: artifacts/inject-CMK
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload AlwaysStrong-nopif-CMK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlwaysStrong-nopif-CMK
+          path: artifacts/nopif-CMK
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload AlwaysStrong-OMK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlwaysStrong-OMK
+          path: artifacts/OMK
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload AlwaysStrong-inject-OMK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlwaysStrong-inject-OMK
+          path: artifacts/inject-OMK
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload AlwaysStrong-nopif-OMK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlwaysStrong-nopif-OMK
+          path: artifacts/nopif-OMK
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 90

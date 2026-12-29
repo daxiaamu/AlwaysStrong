@@ -21,10 +21,13 @@ cur_ver=$(sed -n 's/^version=//p'     "$PROP" | head -1)   # e.g. v1.0.4
 cur_code=$(sed -n 's/^versionCode=//p' "$PROP" | head -1)  # e.g. 104
 [[ -n "$cur_ver" && -n "$cur_code" ]] || { echo "cannot read version from $PROP" >&2; exit 1; }
 
+# Bump the last numeric part, however many there are (v1.0.6 -> v1.0.7,
+# v1.0.6.1 -> v1.0.6.2). Exactly three parts used to be required, so from
+# v1.0.6.1 on this stopped at "unparseable version" and the upstream release was
+# never cut.
 ver="${cur_ver#v}"
-IFS=. read -r MA MI PA <<<"$ver"
-[[ "$MA" =~ ^[0-9]+$ && "$MI" =~ ^[0-9]+$ && "$PA" =~ ^[0-9]+$ ]] || { echo "unparseable version: $cur_ver" >&2; exit 1; }
-new_ver="v${MA}.${MI}.$((PA + 1))"
+[[ "$ver" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "unparseable version: $cur_ver" >&2; exit 1; }
+new_ver="v${ver%.*}.$((10#${ver##*.} + 1))"
 new_code=$((cur_code + 1))
 
 # Assemble the notes: the upstream summary lines, plus any extra lines passed in.
@@ -42,6 +45,14 @@ pin() { sed -n "s/^$2=\"\{0,1\}//p" "$ROOT/$1" 2>/dev/null | head -1 | sed 's/"$
 fork_pif=$(pin module-variants/fork/build.conf   PIF_TAG)
 inj_pif=$( pin module-variants/inject/build.conf PIF_TAG)
 tee_v=$(   pin build.sh TEE_TAG_DEFAULT)
+# The default engine is the vendored, patched build whenever vendor/ has one
+# (build.sh picks it over the pinned upstream release), so that is the version
+# to name: the pin is only the upstream tag the patch is based on.
+vend_tee=$(ls -t "$ROOT"/vendor/TEESimulator-RS-*-Release.zip 2>/dev/null | head -1 || true)
+if [[ -n "$vend_tee" ]]; then
+    vend_v=$(basename "$vend_tee"); vend_v=${vend_v#TEESimulator-RS-}; vend_v=${vend_v%-Release.zip}
+    tee_v="${vend_v} (patched build, based on ${tee_v})"
+fi
 notes+=$'\n\n'"**Bundled in every build of this release**"
 notes+=$'\n'"- Play Integrity: PlayIntegrityFork \`${fork_pif}\` (Fork builds) · PlayIntegrityFix inject-s \`${inj_pif}\` (inject builds)"
 notes+=$'\n'"- Keystore: TEESimulator-RS \`${tee_v}\`"
@@ -61,6 +72,10 @@ tmp=$(mktemp)
     tail -n +2 "$CHANGELOG"
 } > "$tmp"
 mv "$tmp" "$CHANGELOG"
+
+# The nightly links in the docs carry the version in the file name.
+sed -i.bak "s|AlwaysStrong-v[0-9][0-9.]*[0-9]\([-A-Za-z]*\.zip\)|AlwaysStrong-${new_ver}\1|g" \
+    "$ROOT/docs/ADVANCED.md" && rm -f "$ROOT/docs/ADVANCED.md.bak"
 
 echo "$new_ver"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then

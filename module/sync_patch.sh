@@ -48,9 +48,14 @@ done
 # TrickyStoreOSS / TEESimulator(JingMatrix) engines it would just be a stray,
 # world-readable copy of the spoofed pif, so write it only when RS is active —
 # and clear any stale copy left from a previous engine.
-if grep -q '^ATTEST=tee$' "$MODPATH/attest.sh" 2>/dev/null; then
+# A standalone PlayIntegrityFix inject-s keeps its OWN fingerprint in that file, so
+# next to one (Lite) it is not ours to write or to clear.
+if grep -q '^ENGINE=none' "$MODPATH/engine.sh" 2>/dev/null && [ -f "$MODPATH/lite_pif_sync.sh" ] &&
+   [ "$(sh "$MODPATH/lite_pif_sync.sh" --detect 2>/dev/null)" = inject ]; then
+    :
+elif grep -q '^ATTEST=tee$' "$MODPATH/attest.sh" 2>/dev/null; then
     if [ -n "$SRC" ] && [ "$SRC" != "/data/adb/pif.prop" ]; then
-        cp -f "$SRC" /data/adb/pif.prop 2>/dev/null && chmod 644 /data/adb/pif.prop 2>/dev/null
+        cmp -s "$SRC" /data/adb/pif.prop || cp -f "$SRC" /data/adb/pif.prop 2>/dev/null && chmod 644 /data/adb/pif.prop 2>/dev/null
     fi
 else
     rm -f /data/adb/pif.prop 2>/dev/null
@@ -88,7 +93,9 @@ mkdir -p "$CONFIG_DIR"
 # TrickyStore's security_patch.txt accepts per-partition keys (system/boot/vendor,
 # dotted). Written per-partition so a manual override for one lands exactly; with
 # no override all three carry the single auto date.
-printf 'system=%s\nvendor=%s\nboot=%s\n' "$SYS" "$VEN" "$BOOT" > "$CONFIG_DIR/security_patch.txt"
+_want=$(printf 'system=%s\nvendor=%s\nboot=%s' "$SYS" "$VEN" "$BOOT")
+[ "$(cat "$CONFIG_DIR/security_patch.txt" 2>/dev/null)" = "$_want" ] ||
+    printf '%s\n' "$_want" > "$CONFIG_DIR/security_patch.txt"
 
 # --- 2. PIF wildcard prop: spoof ro.build/ro.vendor/ro.system .security_patch
 # A single `*.security_patch=<date>` line makes PIF's zygisk hook report the
@@ -96,9 +103,11 @@ printf 'system=%s\nvendor=%s\nboot=%s\n' "$SYS" "$VEN" "$BOOT" > "$CONFIG_DIR/se
 # so use the system date.
 for pf in "$MODPATH/custom.pif.prop" "$CONFIG_DIR/custom.pif.prop"; do
     [ -f "$pf" ] || continue
+    grep -qxF "*.security_patch=$SYS" "$pf" && continue
     if grep -qE '^[#]?\*\.security_patch=' "$pf"; then
         sed -i "s|^[#]\?\*\.security_patch=.*|*.security_patch=$SYS|" "$pf"
     else
+        [ -z "$(tail -c 1 "$pf")" ] || echo >> "$pf"
         printf '*.security_patch=%s\n' "$SYS" >> "$pf"
     fi
 done
@@ -120,11 +129,41 @@ _wp() {   # _wp PROP VALUE — set the prop to VALUE exactly (the attested date)
     [ -n "$cur" ] || return 0
     [ "$cur" = "$_v" ] || resetprop -n "$_p" "$_v"
 }
-if [ "$MODE" = "boot" ] && as_on spoof_patch_props && \
-   command -v resetprop >/dev/null 2>&1; then
-    _wp ro.build.version.security_patch        "$SYS"
-    _wp ro.vendor.build.security_patch         "$VEN"
-    _wp ro.system.build.version.security_patch "$SYS"
+# Some engines rewrite ro.build.version.security_patch to the attested date on
+# their OWN, but only once their daemon starts, which is after zygote has already
+# preloaded android.os.Build:
+#   cmk / omk  the software keymint writes it as it comes up
+#   tee        TEESimulator-RS's PatchLevelManager derives it from the pif prop
+#              this script drops at /data/adb/pif.prop (see step above) and
+#              resetprops it; RS is a late (post-boot-completed) engine
+# On them the live prop ends up on the attested date while Build.VERSION.SECURITY_
+# PATCH keeps the ROM's original date, exactly the split a key-attestation checker
+# (Duck Detector's property cross-check) flags as a security_patch coherence
+# mismatch. They rewrite the prop device-wide regardless, so seeding it HERE
+# (post-fs-data, before zygote) adds no new exposure and simply lets the Java
+# Build constant match the live prop. Hence for these the early write is not gated
+# on spoof_patch_props. TSOSS and the JingMatrix TEESimulator do NOT touch the
+# Build prop, so there the prop stays on the real date (= Build.VERSION, no split)
+# and seeding it would only freeze the date needlessly; they stay opt-in.
+_engine_writes_patch=false
+case "$(sed -n 's/^ATTEST=//p' "$MODPATH/attest.sh" 2>/dev/null)" in
+    cmk|omk|tee) _engine_writes_patch=true ;;
+esac
+if [ "$MODE" = "boot" ] && command -v resetprop >/dev/null 2>&1; then
+    # ro.build.version.security_patch is the ONLY one Build.VERSION.SECURITY_PATCH
+    # reads, and zygote caches that at boot, so it is the only prop that splits
+    # from the Java constant when a cmk/omk/tee engine writes it late. Seed just
+    # this one early on those engines (they rewrite it device-wide anyway).
+    if as_on spoof_patch_props || $_engine_writes_patch; then
+        _wp ro.build.version.security_patch "$SYS"
+    fi
+    # The vendor/system partition patch props are not read by Build.VERSION, so
+    # seeding them buys no cross-check fix and only freezes extra partition dates
+    # device-wide. They stay strictly opt-in (Spoof security patch).
+    if as_on spoof_patch_props; then
+        _wp ro.vendor.build.security_patch         "$VEN"
+        _wp ro.system.build.version.security_patch "$SYS"
+    fi
 fi
 
 echo "$DOT"
